@@ -1,0 +1,177 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html,
+  body,
+  #app {
+    height: 100%;
+    margin: 0;
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+
+  html {
+    background-color: #ffffff;
+    color: #0f172a;
+    color-scheme: light;
+  }
+
+  html.dark {
+    background-color: #090b10;
+    color: #f1f5f9;
+    color-scheme: dark;
+  }
+
+  /* =========================================================
+     电力 (Electricity) — 默认深黄纯白主题
+     Pure white base + rich deep yellow / amber-gold accents
+     ========================================================= */
+  html[data-theme="lightning"] {
+    background-color: #ffffff;
+    color: #1c1917;
+    color-scheme: light;
+
+    /* Rich Deep Yellow / Golden Amber primary tokens */
+    --color-indigo-50: #fef9db;
+    --color-indigo-100: #fdeca8;
+    --color-indigo-200: #f8d463;
+    --color-indigo-300: #ebb323;
+    --color-indigo-400: #d99b06;
+    --color-indigo-500: #c48400;
+    --color-indigo-600: #a66c00;
+    --color-indigo-700: #855200;
+
+    --color-violet-500: #b45309;
+
+    --color-cyan-50: #fef8e1;
+    --color-cyan-100: #fde9ab;
+    --color-cyan-200: #f6ce67;
+    --color-cyan-300: #e5aa2b;
+    --color-cyan-400: #d97706;
+    --color-cyan-500: #b45309;
+    --color-cyan-600: #9a3412;
+    --color-cyan-700: #854d0e;
+
+    /* Warm sunlit surfaces & rich golden borders on crisp white */
+    --color-slate-50: #fffdf5;
+    --color-slate-100: #fdf7dc;
+    --color-slate-200: #eedca0;
+    --color-slate-300: #dec36f;
+  }
+
+  /* =========================================================
+     日光 (Daylight) — 纯白基底 + 绿色渐变主题
+     Pure white base + Emerald -> Green -> Teal gradients
+     ========================================================= */
+  html[data-theme="daylight"] {
+    background-color: #ffffff;
+    color: #0f172a;
+    color-scheme: light;
+
+    /* Fresh Green Gradient tokens replacing indigo/violet */
+    --color-indigo-50: #ecfdf5;
+    --color-indigo-100: #d1fae5;
+    --color-indigo-200: #a7f3d0;
+    --color-indigo-300: #6ee7b7;
+    --color-indigo-400: #34d399;
+    --color-indigo-500: #10b981;
+    --color-indigo-600: #059669;
+    --color-indigo-700: #047857;
+
+    --color-violet-500: #16a34a;
+
+    --color-cyan-50: #f0fdfa;
+    --color-cyan-100: #ccfbf1;
+    --color-cyan-200: #99f6e4;
+    --color-cyan-300: #5eead4;
+    --color-cyan-400: #2dd4bf;
+    --color-cyan-500: #0d9488;
+    --color-cyan-600: #0f766e;
+    --color-cyan-700: #115e59;
+  }
+
+  /* Smoothly dim placeholder / default hint text when focusing any textbox */
+  input::placeholder,
+  textarea::placeholder {
+    transition: opacity 0.18s ease, color 0.18s ease;
+  }
+
+  input:focus::placeholder,
+  textarea:focus::placeholder {
+    opacity: 0.35;
+  }
+}
+
+/* Signature deep-yellow accent strip on header in Electricity theme */
+html[data-theme="lightning"] header {
+  border-top: 3px solid #c48400;
+  background-color: rgba(255, 255, 255, 0.95);
+}
+
+/* Adaptive scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.16);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.3);
+}
+
+html[data-theme="lightning"] ::-webkit-scrollbar-thumb {
+  background: rgba(196, 132, 0, 0.32);
+}
+
+html[data-theme="lightning"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(166, 108, 0, 0.55);
+}
+
+html[data-theme="daylight"] ::-webkit-scrollbar-thumb {
+  background: rgba(16, 185, 129, 0.28);
+}
+
+html[data-theme="daylight"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(5, 150, 105, 0.48);
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.4);
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.animate-shimmer {
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.05) 25%, rgba(16, 185, 129, 0.16) 50%, rgba(16, 185, 129, 0.05) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 2s infinite linear;
+}
+
+html[data-theme="lightning"] .animate-shimmer {
+  background: linear-gradient(90deg, rgba(253, 236, 168, 0.45) 25%, rgba(196, 132, 0, 0.24) 50%, rgba(253, 236, 168, 0.45) 75%);
+  background-size: 200% 100%;
+}
+
+html.dark .animate-shimmer {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.03) 25%, rgba(99, 102, 241, 0.14) 50%, rgba(255, 255, 255, 0.03) 75%);
+  background-size: 200% 100%;
+}

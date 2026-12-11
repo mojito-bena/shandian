@@ -1,0 +1,13 @@
+{
+  "name": "vision-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AI Image & Video Creation Studio with extensible relay API adapters",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix client run build",
+    "start": "npm --prefix server run start"
+  }
+}

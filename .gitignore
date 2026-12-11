@@ -1,0 +1,13 @@
+node_modules/
+dist/
+server/data/
+server/storage/
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+.master.key
+.setup-token
+*.log
+.DS_Store

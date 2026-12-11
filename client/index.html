@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="lightning">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/png" href="/logo.png" />
+    <title>闪电空间 · AI 视觉与视频创作平台</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('vision-studio-theme-v2');
+          if (saved === 'moonshadow') {
+            document.documentElement.classList.add('dark');
+            document.documentElement.setAttribute('data-theme', 'moonshadow');
+          } else if (saved === 'daylight') {
+            document.documentElement.classList.remove('dark');
+            document.documentElement.setAttribute('data-theme', 'daylight');
+          } else {
+            document.documentElement.classList.remove('dark');
+            document.documentElement.setAttribute('data-theme', 'lightning');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-white text-slate-900 antialiased transition-colors duration-200 selection:bg-indigo-500/20 selection:text-indigo-700 dark:bg-[#090b10] dark:text-slate-100 dark:selection:bg-indigo-500/30 dark:selection:text-indigo-200">
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,546 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  Heart,
+  ImagePlus,
+  Loader2,
+  Maximize2,
+  Minus,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+  Trash2
+} from 'lucide-vue-next';
+import type { GenerationItem, PromptPreset } from '../types';
+
+const props = defineProps<{
+  items: GenerationItem[];
+  presets: PromptPreset[];
+  loading: boolean;
+}>();
+
+const emit = defineEmits<{
+  (e: 'preview', item: GenerationItem): void;
+  (e: 'reuse', item: GenerationItem): void;
+  (e: 'useAsReference', item: GenerationItem): void;
+  (e: 'favorite', item: GenerationItem): void;
+  (e: 'retry', item: GenerationItem): void;
+  (e: 'delete', item: GenerationItem): void;
+  (e: 'usePreset', preset: PromptPreset): void;
+  (e: 'viewAll'): void;
+  (e: 'notify', payload: { type: 'success' | 'error' | 'info'; message: string }): void;
+}>();
+
+const selectedId = ref<string>('');
+const copiedPrompt = ref(false);
+const copiedId = ref(false);
+
+// Interactive Zoom & Pan state
+const zoom = ref<number>(1);
+const panX = ref<number>(0);
+const panY = ref<number>(0);
+const isPanning = ref<boolean>(false);
+let panStartX = 0;
+let panStartY = 0;
+let panOriginX = 0;
+let panOriginY = 0;
+
+const recentItems = computed(() => props.items.slice(0, 8));
+
+const selectedItem = computed<GenerationItem | null>(() => {
+  if (props.items.length === 0) return null;
+  return props.items.find((i) => i.id === selectedId.value) || props.items[0];
+});
+
+// Auto-select newest item when a new generation arrives at index 0, or if selection disappeared
+watch(
+  () => props.items.map((i) => i.id),
+  (newIds, oldIds) => {
+    if (newIds.length === 0) {
+      selectedId.value = '';
+      return;
+    }
+    const prevFirst = oldIds?.[0];
+    const nextFirst = newIds[0];
+    if (!selectedId.value || !newIds.includes(selectedId.value) || (prevFirst && nextFirst !== prevFirst)) {
+      selectedId.value = nextFirst;
+      resetZoom();
+    }
+  },
+  { immediate: true }
+);
+
+function selectItem(item: GenerationItem) {
+  selectedId.value = item.id;
+  resetZoom();
+}
+
+function resetZoom() {
+  zoom.value = 1;
+  panX.value = 0;
+  panY.value = 0;
+}
+
+function adjustZoom(delta: number) {
+  const next = Math.min(3, Math.max(0.5, Number((zoom.value + delta).toFixed(2))));
+  zoom.value = next;
+  if (next <= 1) {
+    panX.value = 0;
+    panY.value = 0;
+  }
+}
+
+function onStageWheel(e: WheelEvent) {
+  if (selectedItem.value?.status !== 'succeeded') return;
+  e.preventDefault();
+  const delta = e.deltaY < 0 ? 0.15 : -0.15;
+  adjustZoom(delta);
+}
+
+function onStagePointerDown(e: PointerEvent) {
+  if (selectedItem.value?.status !== 'succeeded') return;
+  if ((e.target as HTMLElement)?.closest('button')) return;
+  isPanning.value = true;
+  panStartX = e.clientX;
+  panStartY = e.clientY;
+  panOriginX = panX.value;
+  panOriginY = panY.value;
+  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+}
+
+function onStagePointerMove(e: PointerEvent) {
+  if (!isPanning.value) return;
+  panX.value = panOriginX + (e.clientX - panStartX);
+  panY.value = panOriginY + (e.clientY - panStartY);
+}
+
+function onStagePointerUp(e: PointerEvent) {
+  if (!isPanning.value) return;
+  isPanning.value = false;
+  try {
+    (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+  } catch {
+    // ignore
+  }
+}
+
+function shortId(id: string) {
+  const clean = id.replace(/^gen-/, '');
+  return clean.slice(-8);
+}
+
+function resolutionBadge(item: GenerationItem) {
+  if (!item.width) return item.size || '1K';
+  const maxDim = Math.max(item.width, item.height || item.width);
+  if (maxDim >= 2000) return '2K';
+  if (maxDim >= 1000) return '1K';
+  return item.size;
+}
+
+function downloadItem(item: GenerationItem) {
+  if (!item.output_url) return;
+  const a = document.createElement('a');
+  a.href = item.output_url;
+  const ext = item.output_url.split('.').pop() || 'png';
+  a.download = `lightning-space-${item.id}.${ext}`;
+  a.click();
+}
+
+async function copyPrompt(item: GenerationItem) {
+  try {
+    await navigator.clipboard.writeText(item.prompt);
+    copiedPrompt.value = true;
+    emit('notify', { type: 'success', message: '已复制画面描述提示词' });
+    setTimeout(() => {
+      copiedPrompt.value = false;
+    }, 1800);
+  } catch {
+    emit('notify', { type: 'error', message: '复制失败，请手动选中复制' });
+  }
+}
+
+async function copyShortId(item: GenerationItem) {
+  try {
+    await navigator.clipboard.writeText(item.id);
+    copiedId.value = true;
+    setTimeout(() => {
+      copiedId.value = false;
+    }, 1500);
+  } catch {
+    // ignore
+  }
+}
+</script>
+
+<template>
+  <section class="flex flex-1 flex-col overflow-y-auto bg-slate-50/70 p-4 transition-colors duration-200 dark:bg-[#090b10] lg:h-[calc(100vh-4rem)] lg:p-5">
+    <!-- Loading State -->
+    <div
+      v-if="props.loading && props.items.length === 0"
+      class="mx-auto flex w-full max-w-[1260px] flex-1 flex-col gap-4"
+    >
+      <div class="flex-1 min-h-[420px] rounded-2xl border border-slate-200/80 bg-white animate-shimmer dark:border-white/[0.08] dark:bg-[#111520]" />
+      <div class="grid grid-cols-4 gap-3 lg:grid-cols-8">
+        <div v-for="n in 8" :key="n" class="aspect-square rounded-xl border border-slate-200/80 bg-white animate-shimmer dark:border-white/[0.06] dark:bg-[#111520]" />
+      </div>
+    </div>
+
+    <!-- Empty State -->
+    <div
+      v-else-if="!selectedItem"
+      class="mx-auto flex min-h-[72vh] w-full max-w-4xl flex-1 flex-col items-center justify-center rounded-3xl border border-dashed border-slate-200 bg-white/80 px-6 py-14 text-center dark:border-white/[0.09] dark:bg-white/[0.015]"
+    >
+      <div
+        class="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-50 to-cyan-50 ring-1 ring-indigo-200/80 dark:from-indigo-500/20 dark:to-cyan-500/20 dark:ring-indigo-400/25"
+      >
+        <Sparkles class="h-7 w-7 text-indigo-600 dark:text-indigo-300" />
+      </div>
+      <h2 class="text-lg font-semibold text-slate-900 dark:text-white">开始你的第一次 AI 视觉创作</h2>
+      <p class="mt-2 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+        在左侧输入画面提示词并点击生成，成品将直接呈现在主画布中，下方自动记录最近 8 张历史作品方便随时切换对比。
+      </p>
+
+      <div v-if="props.presets.length" class="mt-7 grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
+        <button
+          v-for="preset in props.presets.filter((p) => p.media_type === 'image').slice(0, 4)"
+          :key="preset.title"
+          type="button"
+          @click="emit('usePreset', preset)"
+          class="group rounded-2xl border border-slate-200/90 bg-white p-3.5 text-left shadow-xs transition hover:border-indigo-300 hover:bg-indigo-50/30 hover:shadow-sm dark:border-white/[0.08] dark:bg-[#121622] dark:shadow-none dark:hover:border-indigo-400/45 dark:hover:bg-[#171c2b]"
+        >
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold text-slate-800 group-hover:text-indigo-600 dark:text-slate-100 dark:group-hover:text-indigo-200">
+              {{ preset.title }}
+            </span>
+            <span class="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+              图片灵感 · {{ preset.aspect_ratio }}
+            </span>
+          </div>
+          <p class="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+            {{ preset.prompt }}
+          </p>
+        </button>
+      </div>
+    </div>
+
+    <!-- Main Stage + Bottom 8 History Strip -->
+    <div v-else class="mx-auto flex w-full max-w-[1320px] flex-1 flex-col gap-4 min-h-0">
+      <!-- TOP / CENTER: Large Main Showcase Card -->
+      <div
+        class="flex flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-white/[0.09] dark:bg-[#111520] dark:shadow-none min-h-[380px]"
+      >
+        <!-- Card Top Info Bar -->
+        <div
+          class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5 dark:border-white/[0.06]"
+        >
+          <div class="flex items-center gap-2 min-w-0">
+            <span
+              class="h-2 w-2 shrink-0 rounded-full"
+              :class="
+                selectedItem.status === 'succeeded'
+                  ? 'bg-emerald-500'
+                  : selectedItem.status === 'failed'
+                    ? 'bg-rose-500'
+                    : 'bg-indigo-500 animate-pulse'
+              "
+            />
+            <span class="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+              {{ selectedItem.model_name }}
+            </span>
+          </div>
+
+          <div class="flex items-center gap-1.5 text-[11px]">
+            <span class="rounded-md border border-slate-200/80 bg-slate-50 px-2 py-0.5 font-mono text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300">
+              {{ resolutionBadge(selectedItem) }}
+            </span>
+            <span class="rounded-md border border-slate-200/80 bg-slate-50 px-2 py-0.5 font-mono text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300">
+              {{ selectedItem.aspect_ratio }}
+            </span>
+            <button
+              type="button"
+              @click="copyShortId(selectedItem)"
+              title="点击复制任务 ID"
+              class="flex items-center gap-1 rounded-md border border-slate-200/80 bg-slate-50 px-2 py-0.5 font-mono text-slate-500 transition hover:border-indigo-300 hover:text-indigo-600 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-400 dark:hover:text-indigo-300"
+            >
+              <Check v-if="copiedId" class="h-3 w-3 text-emerald-500" />
+              <span>ID {{ shortId(selectedItem.id) }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Main Image Canvas Viewport -->
+        <div
+          @wheel="onStageWheel"
+          @pointerdown="onStagePointerDown"
+          @pointermove="onStagePointerMove"
+          @pointerup="onStagePointerUp"
+          @pointercancel="onStagePointerUp"
+          class="relative flex flex-1 items-center justify-center overflow-hidden bg-slate-100/75 select-none dark:bg-[#090c13] min-h-[300px]"
+          :class="selectedItem.status === 'succeeded' ? (isPanning ? 'cursor-grabbing' : 'cursor-grab') : ''"
+        >
+          <!-- Queued / Running State -->
+          <div
+            v-if="selectedItem.status === 'queued' || selectedItem.status === 'running'"
+            class="flex h-full w-full flex-col items-center justify-center p-8 text-center animate-shimmer"
+          >
+            <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-100/80 ring-1 ring-indigo-300/60 dark:bg-indigo-500/15 dark:ring-indigo-400/30">
+              <Loader2 class="h-6 w-6 animate-spin text-indigo-600 dark:text-indigo-300" />
+            </div>
+            <p class="text-sm font-medium text-slate-800 dark:text-slate-200">
+              {{ selectedItem.remote_status || (selectedItem.status === 'queued' ? '任务排队中...' : '正在渲染画面...') }}
+            </p>
+            <div class="mt-3 h-2 w-56 overflow-hidden rounded-full bg-slate-200 dark:bg-white/[0.08]">
+              <div
+                class="h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400 transition-all duration-500"
+                :style="{ width: `${Math.max(8, selectedItem.progress || 10)}%` }"
+              />
+            </div>
+            <span class="mt-2 font-mono text-xs text-slate-500 dark:text-slate-400">
+              {{ selectedItem.progress }}%
+            </span>
+          </div>
+
+          <!-- Failed State -->
+          <div
+            v-else-if="selectedItem.status === 'failed'"
+            class="flex h-full w-full flex-col items-center justify-center p-8 text-center"
+          >
+            <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400">
+              <AlertCircle class="h-6 w-6" />
+            </div>
+            <p class="text-sm font-semibold text-rose-600 dark:text-rose-300">生成失败</p>
+            <p class="mt-2 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              {{ selectedItem.error_message || '未知错误' }}
+            </p>
+            <button
+              type="button"
+              @click="emit('retry', selectedItem)"
+              class="mt-4 flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50 dark:border-white/[0.12] dark:bg-white/[0.06] dark:text-slate-200"
+            >
+              <RefreshCw class="h-3.5 w-3.5" />
+              <span>重新生成</span>
+            </button>
+          </div>
+
+          <!-- Succeeded Big Image Preview -->
+          <template v-else>
+            <img
+              :src="selectedItem.output_url"
+              :alt="selectedItem.prompt"
+              draggable="false"
+              class="max-h-full max-w-full object-contain transition-transform duration-100 ease-out"
+              :style="{
+                transform: `translate(${panX}px, ${panY}px) scale(${zoom})`
+              }"
+            />
+
+            <!-- Floating Top-Right Action Toolbar (matching reference screenshot) -->
+            <div
+              class="absolute right-3 top-3 z-10 flex flex-wrap items-center gap-0.5 rounded-xl border border-slate-200/90 bg-white/95 p-1 text-xs shadow-lg shadow-slate-900/8 backdrop-blur-md dark:border-white/[0.12] dark:bg-[#141926]/92 dark:shadow-black/40"
+            >
+              <button
+                type="button"
+                @click="emit('preview', selectedItem)"
+                class="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/[0.08]"
+              >
+                <ExternalLink class="h-3.5 w-3.5" />
+                <span>查看原图</span>
+              </button>
+              <button
+                type="button"
+                @click="downloadItem(selectedItem)"
+                class="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/[0.08]"
+              >
+                <Download class="h-3.5 w-3.5" />
+                <span>下载</span>
+              </button>
+              <button
+                type="button"
+                @click="emit('useAsReference', selectedItem)"
+                class="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/[0.08]"
+              >
+                <ImagePlus class="h-3.5 w-3.5" />
+                <span>作为参考</span>
+              </button>
+              <button
+                type="button"
+                @click="copyPrompt(selectedItem)"
+                class="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/[0.08]"
+              >
+                <Check v-if="copiedPrompt" class="h-3.5 w-3.5 text-emerald-500" />
+                <Copy v-else class="h-3.5 w-3.5" />
+                <span>{{ copiedPrompt ? '已复制' : '复制描述' }}</span>
+              </button>
+              <button
+                type="button"
+                @click="emit('reuse', selectedItem)"
+                class="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/[0.08]"
+              >
+                <RotateCcw class="h-3.5 w-3.5" />
+                <span>做同款</span>
+              </button>
+              <button
+                type="button"
+                @click="emit('favorite', selectedItem)"
+                title="收藏"
+                class="flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition hover:bg-slate-100 dark:hover:bg-white/[0.08]"
+                :class="selectedItem.is_favorite ? 'text-rose-500' : 'text-slate-700 dark:text-slate-200'"
+              >
+                <Heart class="h-3.5 w-3.5" :class="{ 'fill-current': selectedItem.is_favorite }" />
+              </button>
+              <button
+                type="button"
+                @click="emit('retry', selectedItem)"
+                class="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/[0.08]"
+              >
+                <RefreshCw class="h-3.5 w-3.5" />
+                <span>刷新</span>
+              </button>
+              <button
+                type="button"
+                @click="emit('delete', selectedItem)"
+                class="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-rose-600 transition hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/15"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+                <span>删除</span>
+              </button>
+            </div>
+
+            <!-- Floating Bottom-Center Zoom & Fit Controls (matching reference screenshot) -->
+            <div
+              class="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-slate-200/90 bg-white/95 px-3 py-1.5 text-[11px] text-slate-600 shadow-lg shadow-slate-900/8 backdrop-blur-md dark:border-white/[0.12] dark:bg-[#141926]/92 dark:text-slate-300 dark:shadow-black/40"
+            >
+              <span class="hidden text-slate-400 dark:text-slate-500 sm:inline">滚轮缩放 · 拖动查看</span>
+              <div class="hidden h-3.5 w-px bg-slate-200 dark:bg-white/[0.1] sm:block" />
+              <div class="flex items-center gap-1">
+                <button
+                  type="button"
+                  title="缩小"
+                  @click="adjustZoom(-0.2)"
+                  class="rounded-md p-1 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/[0.08]"
+                >
+                  <Minus class="h-3.5 w-3.5" />
+                </button>
+                <span class="w-10 text-center font-mono font-medium text-slate-800 dark:text-slate-100">
+                  {{ Math.round(zoom * 100) }}%
+                </span>
+                <button
+                  type="button"
+                  title="放大"
+                  @click="adjustZoom(0.2)"
+                  class="rounded-md p-1 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/[0.08]"
+                >
+                  <Plus class="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div class="h-3.5 w-px bg-slate-200 dark:bg-white/[0.1]" />
+              <button
+                type="button"
+                @click="resetZoom"
+                class="flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/[0.08]"
+              >
+                <Maximize2 class="h-3 w-3" />
+                <span>适应画面</span>
+              </button>
+            </div>
+          </template>
+        </div>
+
+        <!-- Card Bottom Prompt Bar -->
+        <div
+          class="flex items-center gap-2 border-t border-slate-100 bg-white px-4 py-2.5 text-xs dark:border-white/[0.06] dark:bg-[#111520]"
+        >
+          <span class="shrink-0 font-medium text-slate-400 dark:text-slate-500">提示词：</span>
+          <p class="truncate text-slate-700 dark:text-slate-300" :title="selectedItem.prompt">
+            {{ selectedItem.prompt }}
+          </p>
+        </div>
+      </div>
+
+      <!-- BOTTOM: Recent Works 8-Thumbnail Filmstrip -->
+      <div class="shrink-0 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <h3 class="text-xs font-semibold text-slate-800 dark:text-slate-200">近期作品</h3>
+          <button
+            type="button"
+            @click="emit('viewAll')"
+            class="text-xs font-medium text-slate-500 transition hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-300"
+          >
+            查看全部 ({{ props.items.length }})
+          </button>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
+          <button
+            v-for="item in recentItems"
+            :key="item.id"
+            type="button"
+            @click="selectItem(item)"
+            class="group relative flex flex-col overflow-hidden rounded-xl border-2 text-left transition-all"
+            :class="
+              selectedItem?.id === item.id
+                ? 'border-indigo-500 bg-indigo-50/70 shadow-sm ring-1 ring-indigo-300/60 dark:border-indigo-400 dark:bg-indigo-500/15 dark:ring-indigo-400/30'
+                : 'border-slate-200/90 bg-white hover:border-indigo-300 dark:border-white/[0.08] dark:bg-[#111520] dark:hover:border-white/[0.2]'
+            "
+          >
+            <!-- Thumbnail Image / Status -->
+            <div class="relative aspect-[4/3] w-full overflow-hidden bg-slate-100 dark:bg-[#0a0d14]">
+              <div
+                v-if="item.status === 'queued' || item.status === 'running'"
+                class="flex h-full w-full flex-col items-center justify-center gap-1 animate-shimmer"
+              >
+                <Loader2 class="h-4 w-4 animate-spin text-indigo-500 dark:text-indigo-300" />
+                <span class="font-mono text-[9px] text-slate-500 dark:text-slate-400">{{ item.progress }}%</span>
+              </div>
+
+              <div
+                v-else-if="item.status === 'failed'"
+                class="flex h-full w-full flex-col items-center justify-center gap-1 bg-rose-50/60 text-rose-500 dark:bg-rose-500/10"
+              >
+                <AlertCircle class="h-4 w-4" />
+                <span class="text-[9px]">失败</span>
+              </div>
+
+              <img
+                v-else
+                :src="item.output_url"
+                :alt="item.prompt"
+                loading="lazy"
+                class="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+              />
+
+              <!-- Active Selected Checkmark Badge (matching screenshot) -->
+              <span
+                v-if="selectedItem?.id === item.id"
+                class="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-indigo-500 text-white shadow-sm ring-2 ring-white dark:ring-[#111520]"
+              >
+                <Check class="h-3 w-3 stroke-[3]" />
+              </span>
+            </div>
+
+            <!-- Bottom 1-line Prompt Caption -->
+            <div class="px-2 py-1.5">
+              <p
+                class="truncate text-[10px] font-medium"
+                :class="
+                  selectedItem?.id === item.id
+                    ? 'text-indigo-700 dark:text-indigo-200'
+                    : 'text-slate-600 dark:text-slate-400'
+                "
+                :title="item.prompt"
+              >
+                {{ item.prompt }}
+              </p>
+            </div>
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>
