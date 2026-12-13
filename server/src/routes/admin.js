@@ -12,6 +12,7 @@ import {
 } from '../utils/security.js';
 import { writeAuditLog } from '../utils/audit.js';
 import { removeLocalMediaFile } from '../utils/media.js';
+import { adminAdjustUserCredits } from '../services/credits.js';
 
 const router = Router();
 
@@ -276,6 +277,29 @@ router.post('/users/:id/reset-token', (req, res) => {
   });
 });
 
+// Admin-only user credit adjustment (recharge or deduct)
+router.post('/users/:id/credits', (req, res) => {
+  const { amount, note = '' } = req.body || {};
+  const result = adminAdjustUserCredits({
+    targetUserId: req.params.id,
+    delta: amount,
+    note,
+    operatorUser: req.user,
+    req
+  });
+
+  if (!result.ok) {
+    return res.status(result.status || 400).json({ error: result.error });
+  }
+
+  const updated = serializeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id));
+  res.json({
+    user: updated,
+    balance: result.balance,
+    transaction_id: result.transactionId
+  });
+});
+
 router.delete('/users/:id', (req, res) => {
   const target = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
   if (!target) return res.status(404).json({ error: '用户不存在' });
@@ -420,7 +444,13 @@ router.get('/site-config', (_req, res) => {
 });
 
 router.put('/site-config', (req, res) => {
-  const { site_name, allow_registration, site_announcement, require_email_verification } = req.body || {};
+  const {
+    site_name,
+    allow_registration,
+    site_announcement,
+    require_email_verification,
+    new_user_signup_credits
+  } = req.body || {};
 
   const upsert = db.prepare(`
     INSERT INTO app_settings (key, value, updated_at)
@@ -439,6 +469,10 @@ router.put('/site-config', (req, res) => {
   }
   if (typeof require_email_verification === 'boolean') {
     upsert.run('require_email_verification', require_email_verification ? 'true' : 'false');
+  }
+  if (new_user_signup_credits !== undefined) {
+    const cleanCredits = Math.max(0, Math.min(1000000, Math.round(Number(new_user_signup_credits) || 0)));
+    upsert.run('new_user_signup_credits', String(cleanCredits));
   }
 
   const nextConfig = getSiteConfig();

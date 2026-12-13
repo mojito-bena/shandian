@@ -11,10 +11,11 @@ import {
   Wand2,
   X
 } from 'lucide-vue-next';
-import type { GenerationItem } from '../types';
+import type { GenerationItem, WorkCategory } from '../types';
 
 const props = defineProps<{
   item: GenerationItem | null;
+  categories?: WorkCategory[];
 }>();
 
 const emit = defineEmits<{
@@ -23,6 +24,7 @@ const emit = defineEmits<{
   (e: 'toVideo', item: GenerationItem): void;
   (e: 'favorite', item: GenerationItem): void;
   (e: 'delete', item: GenerationItem): void;
+  (e: 'assignCategory', payload: { item: GenerationItem; categoryId: string | null }): void;
 }>();
 
 const copied = ref(false);
@@ -88,7 +90,7 @@ function downloadFile() {
           />
           <img
             v-else
-            :src="props.item.output_url"
+            :src="`${props.item.output_url}${props.item.output_url.includes('?') ? '&' : '?'}v=${encodeURIComponent(props.item.updated_at || props.item.id)}`"
             :alt="props.item.prompt"
             class="max-h-[78vh] max-w-full rounded-2xl object-contain shadow-2xl"
           />
@@ -143,7 +145,7 @@ function downloadFile() {
             <!-- E-commerce / Material main + reference images -->
             <div v-if="props.item.main_image_url" class="space-y-1.5">
               <h3 class="text-xs font-medium text-slate-500 dark:text-slate-400">
-                {{ props.item.mode === 'material' ? '产品原图 (@图1)' : '产品主图' }}
+                {{ props.item.mode === 'material' ? '产品原图 (@图1)' : props.item.mode === 'suite' ? '产品源图' : '产品主图' }}
               </h3>
               <img
                 :src="props.item.main_image_url"
@@ -198,17 +200,41 @@ function downloadFile() {
                 </div>
               </div>
               <div class="rounded-xl border border-slate-200/80 bg-slate-50/80 p-2.5 dark:border-white/[0.06] dark:bg-white/[0.02]">
-                <div class="text-[10px] text-slate-500">分辨率 / 比例</div>
+                <div class="text-[10px] text-slate-500">清晰度 / 比例</div>
                 <div class="mt-0.5 font-mono text-[11px] text-slate-800 dark:text-slate-200">
-                  {{ props.item.size }} ({{ props.item.aspect_ratio }})
+                  {{ props.item.resolution || props.item.size }} · {{ props.item.aspect_ratio }}
                 </div>
               </div>
               <div class="rounded-xl border border-slate-200/80 bg-slate-50/80 p-2.5 dark:border-white/[0.06] dark:bg-white/[0.02]">
-                <div class="text-[10px] text-slate-500">{{ props.item.media_type === 'video' ? '时长' : '种子' }}</div>
+                <div class="text-[10px] text-slate-500">{{ props.item.media_type === 'video' ? '时长' : '格式 / 种子' }}</div>
                 <div class="mt-0.5 font-mono text-[11px] text-slate-800 dark:text-slate-200">
-                  {{ props.item.media_type === 'video' ? `${props.item.duration || 5}s` : props.item.seed || '随机' }}
+                  {{
+                    props.item.media_type === 'video'
+                      ? `${props.item.duration || 5}s`
+                      : `${(props.item.output_format && props.item.output_format !== 'auto' ? props.item.output_format : props.item.mime_type?.replace('image/', '') || 'png').toUpperCase()} · ${props.item.seed || '随机'}`
+                  }}
                 </div>
               </div>
+            </div>
+
+            <!-- Category Assignment -->
+            <div v-if="props.categories && props.categories.length > 0" class="space-y-1.5">
+              <label class="text-xs font-medium text-slate-500 dark:text-slate-400">所属分类</label>
+              <select
+                :value="props.item.category_id || ''"
+                @change="
+                  emit('assignCategory', {
+                    item: props.item!,
+                    categoryId: ($event.target as HTMLSelectElement).value || null
+                  })
+                "
+                class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none transition focus:border-indigo-400 focus:bg-white dark:border-white/[0.1] dark:bg-[#141926] dark:text-slate-100 dark:focus:border-indigo-400 dark:focus:bg-[#171d2d]"
+              >
+                <option value="">未分类</option>
+                <option v-for="cat in props.categories" :key="cat.id" :value="cat.id">
+                  {{ cat.name }}
+                </option>
+              </select>
             </div>
           </div>
 

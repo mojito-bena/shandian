@@ -2,15 +2,24 @@ import { runMockAdapter } from './mockAdapter.js';
 import { runOpenAIImageAdapter } from './openaiImageAdapter.js';
 import { runOpenAIChatImageAdapter } from './openaiChatAdapter.js';
 import { runAsyncVideoAdapter } from './asyncVideoAdapter.js';
+import { runScapiAdapter } from './scapiAdapter.js';
 
 const ADAPTERS = {
   mock: runMockAdapter,
+  scapi: runScapiAdapter,
   'openai-images': runOpenAIImageAdapter,
   'openai-chat-image': runOpenAIChatImageAdapter,
   'async-video': runAsyncVideoAdapter
 };
 
 export const ADAPTER_METADATA = [
+  {
+    id: 'scapi',
+    name: 'SCAPI 官方异步生图适配器 (/api/async/*)',
+    mediaTypes: ['image'],
+    description:
+      '专用于 https://api.scapi.net 中转站，按各模型官方文档独立映射参数、参考图字段与异步任务状态轮询（密钥由服务端环境变量 SCAPI_API_KEY 管理）'
+  },
   {
     id: 'openai-images',
     name: 'OpenAI 标准生图 (/v1/images/generations)',

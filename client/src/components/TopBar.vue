@@ -3,9 +3,11 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import {
   Check,
   ChevronDown,
+  Coins,
   Film,
   Heart,
   Image as ImageIcon,
+  Layers,
   LayoutGrid,
   Loader2,
   LogOut,
@@ -21,10 +23,11 @@ import {
   Zap
 } from 'lucide-vue-next';
 import { useTheme, type StudioTheme } from '../composables/useTheme';
+import { getPresetAvatar, isUploadedAvatar } from '../utils/avatar';
 import type { AuthUser } from '../types';
 
 export type GalleryFilter = 'all' | 'image' | 'video' | 'favorite';
-export type ActivePage = 'studio' | 'ecom' | 'material' | 'admin';
+export type ActivePage = 'home' | 'studio' | 'ecom' | 'material' | 'suite' | 'admin' | 'profile';
 
 const props = defineProps<{
   siteName: string;
@@ -53,6 +56,8 @@ const themeDropdownRef = ref<HTMLElement | null>(null);
 const userDropdownRef = ref<HTMLElement | null>(null);
 
 const isAdmin = computed(() => props.currentUser.role === 'admin');
+const presetAvatar = computed(() => getPresetAvatar(props.currentUser.avatar_url));
+const uploadedAvatar = computed(() => isUploadedAvatar(props.currentUser.avatar_url));
 
 const themeOptions: {
   id: StudioTheme;
@@ -127,6 +132,10 @@ const tabs: { id: GalleryFilter; label: string; icon: any }[] = [
   { id: 'favorite', label: '收藏', icon: Heart }
 ];
 
+function selectHomePage() {
+  emit('update:activePage', 'home');
+}
+
 function selectGalleryTab(id: GalleryFilter) {
   emit('update:activePage', 'studio');
   emit('update:activeFilter', id);
@@ -140,9 +149,18 @@ function selectMaterialPage() {
   emit('update:activePage', 'material');
 }
 
+function selectSuitePage() {
+  emit('update:activePage', 'suite');
+}
+
 function selectAdminPage() {
   if (!isAdmin.value) return;
   emit('update:activePage', 'admin');
+  userMenuOpen.value = false;
+}
+
+function selectProfilePage() {
+  emit('update:activePage', 'profile');
   userMenuOpen.value = false;
 }
 </script>
@@ -151,16 +169,21 @@ function selectAdminPage() {
   <header
     class="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/90 px-4 backdrop-blur-xl transition-colors duration-200 dark:border-white/[0.07] dark:bg-[#0b0e15]/90 md:grid md:grid-cols-[1fr_auto_1fr] md:gap-4 lg:px-6"
   >
-    <!-- Left: Brand Logo & Name -->
-    <div class="flex min-w-0 items-center gap-3 md:justify-self-start">
+    <!-- Left: Brand Logo & Name (click returns to Home) -->
+    <button
+      type="button"
+      @click="selectHomePage"
+      title="点击返回首页"
+      class="group flex min-w-0 cursor-pointer items-center gap-3 rounded-xl px-1 py-0.5 text-left transition hover:opacity-90 md:justify-self-start"
+    >
       <div
-        class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 shadow-sm ring-1 ring-slate-200/90 dark:bg-white dark:ring-white/20"
+        class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 shadow-sm ring-1 ring-slate-200/90 transition-transform group-hover:scale-105 dark:bg-white dark:ring-white/20"
       >
         <img src="/logo.png" alt="Logo" class="h-full w-full object-contain" />
       </div>
       <div class="min-w-0">
         <div class="flex items-center gap-2">
-          <h1 class="truncate text-base font-bold tracking-tight text-slate-900 dark:text-white">
+          <h1 class="truncate text-base font-bold tracking-tight text-slate-900 transition-colors group-hover:text-indigo-600 dark:text-white dark:group-hover:text-amber-300">
             {{ props.siteName || '闪电空间' }}
           </h1>
           <span
@@ -171,9 +194,9 @@ function selectAdminPage() {
         </div>
         <p class="hidden truncate text-[11px] text-slate-500 dark:text-slate-400 xl:block">多中转站 AI 视觉与视频创作台</p>
       </div>
-    </div>
+    </button>
 
-    <!-- Center: Primary Navigation (always locked in exact center via 3-column grid) -->
+    <!-- Center: Primary Navigation (always locked in exact center via 3-column grid; Home removed — click logo/name on left) -->
     <nav
       class="flex shrink-0 items-center gap-1 rounded-xl border border-slate-200/90 bg-slate-100/75 p-1 dark:border-white/[0.07] dark:bg-white/[0.03] md:justify-self-center"
     >
@@ -182,11 +205,11 @@ function selectAdminPage() {
         :key="tab.id"
         type="button"
         @click="selectGalleryTab(tab.id)"
-        class="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-all md:flex"
+        class="hidden items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-all md:flex"
         :class="
           props.activePage === 'studio' && props.activeFilter === tab.id
-            ? 'bg-white text-indigo-600 shadow-sm ring-1 ring-slate-200/90 dark:bg-indigo-500/20 dark:text-indigo-200 dark:ring-indigo-400/30'
-            : 'text-slate-600 hover:bg-white/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-white/[0.04] dark:hover:text-slate-200'
+            ? 'bg-white text-indigo-700 shadow-sm ring-1 ring-slate-300/90 dark:bg-indigo-500/35 dark:text-white dark:ring-indigo-300/60'
+            : 'text-slate-700 hover:bg-white/80 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/[0.08] dark:hover:text-white'
         "
       >
         <component :is="tab.icon" class="h-3.5 w-3.5" />
@@ -239,6 +262,22 @@ function selectAdminPage() {
         <Paintbrush class="h-3.5 w-3.5" />
         <span>材质替换</span>
       </button>
+
+      <!-- Dedicated 1-to-8 Main Image Suite Tab -->
+      <button
+        type="button"
+        @click="selectSuitePage"
+        title="一张图生成一套主图 · 一张图片生成所有主附图"
+        class="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-all"
+        :class="
+          props.activePage === 'suite'
+            ? 'bg-gradient-to-r from-indigo-500 to-violet-500 text-white shadow-sm shadow-indigo-500/25'
+            : 'text-indigo-600 hover:bg-white/80 dark:text-indigo-300 dark:hover:bg-indigo-500/15'
+        "
+      >
+        <Layers class="h-3.5 w-3.5" />
+        <span>一套主图</span>
+      </button>
     </nav>
 
     <!-- Right: Tools -->
@@ -271,6 +310,24 @@ function selectAdminPage() {
         <Loader2 class="h-3.5 w-3.5 animate-spin" />
         <span>{{ props.runningCount }} 生成中</span>
       </div>
+
+      <!-- Dedicated Personal Center + Live Credits Balance Button -->
+      <button
+        type="button"
+        @click="selectProfilePage"
+        title="进入个人中心 · 查看积分余额、使用统计与账号设置"
+        class="flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-all"
+        :class="
+          props.activePage === 'profile'
+            ? 'border-indigo-500 bg-indigo-500 text-white shadow-sm'
+            : 'border-amber-200/90 bg-amber-50/90 text-amber-900 hover:border-amber-400 hover:bg-amber-100/80 dark:border-amber-400/30 dark:bg-amber-500/12 dark:text-amber-200 dark:hover:bg-amber-500/20'
+        "
+      >
+        <Coins class="h-3.5 w-3.5 shrink-0" :class="props.activePage === 'profile' ? 'text-white' : 'text-amber-600 dark:text-amber-300'" />
+        <span class="font-mono font-bold">{{ (props.currentUser.credits ?? 0).toLocaleString() }}</span>
+        <span class="hidden opacity-60 sm:inline">·</span>
+        <span class="hidden sm:inline">个人中心</span>
+      </button>
 
       <!-- Admin Console Entry (Admin ONLY) -->
       <button
@@ -363,10 +420,20 @@ function selectAdminPage() {
           class="flex items-center gap-2 rounded-xl border border-slate-200 bg-white py-1 pl-1.5 pr-2.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-indigo-300 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-slate-200 dark:shadow-none dark:hover:border-indigo-400/40"
         >
           <span
-            class="flex h-6 w-6 items-center justify-center rounded-lg text-[11px] font-bold text-white"
-            :class="isAdmin ? 'bg-amber-600' : 'bg-indigo-500'"
+            class="flex h-6 w-6 items-center justify-center overflow-hidden rounded-lg text-[11px] font-bold text-white"
+            :class="
+              presetAvatar
+                ? `bg-gradient-to-br ${presetAvatar.gradient}`
+                : uploadedAvatar
+                  ? 'bg-slate-200 dark:bg-slate-700'
+                  : isAdmin
+                    ? 'bg-amber-600'
+                    : 'bg-indigo-500'
+            "
           >
-            {{ (props.currentUser.display_name || props.currentUser.username).slice(0, 1).toUpperCase() }}
+            <img v-if="uploadedAvatar" :src="props.currentUser.avatar_url" alt="头像" class="h-full w-full object-cover" />
+            <span v-else-if="presetAvatar" class="text-xs leading-none">{{ presetAvatar.emoji }}</span>
+            <span v-else>{{ (props.currentUser.display_name || props.currentUser.username).slice(0, 1).toUpperCase() }}</span>
           </span>
           <span class="hidden max-w-[84px] truncate sm:inline">
             {{ props.currentUser.display_name || props.currentUser.username }}
@@ -405,11 +472,11 @@ function selectAdminPage() {
           <div class="py-1">
             <button
               type="button"
-              @click="userMenuOpen = false; emit('openProfile')"
+              @click="selectProfilePage"
               class="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs text-slate-700 transition hover:bg-slate-100/80 dark:text-slate-200 dark:hover:bg-white/[0.06]"
             >
               <UserIcon class="h-3.5 w-3.5 text-slate-400" />
-              <span>个人资料与修改密码</span>
+              <span>个人中心与积分账单</span>
             </button>
 
             <button

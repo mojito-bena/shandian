@@ -2,13 +2,17 @@ import { Router } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import multer from 'multer';
 import {
+  AVATARS_DIR,
   DATA_DIR,
   db,
   getSiteConfig,
   isAdminInitialized,
   serializeUser
 } from '../db.js';
+import { detectImageMagicBytes } from './uploads.js';
+import { grantSignupBonusIfConfigured } from '../services/credits.js';
 import {
   clearSessionCookie,
   createSessionForUser,
@@ -244,6 +248,9 @@ router.post('/register', registerLimiter, (req, res) => {
     ip
   );
 
+  // Optional welcome bonus credits configured by Admin
+  grantSignupBonusIfConfigured(id);
+
   const user = serializeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(id));
   const { rawToken } = createSessionForUser(id, req);
   setSessionCookie(res, rawToken, req);
@@ -359,9 +366,103 @@ router.get('/me', requireAuth, (req, res) => {
   res.json({ user: req.user });
 });
 
-// Update own profile (explicitly whitelisted fields only — never allows changing role/status)
+const avatarStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, AVATARS_DIR),
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const safeExt = ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext) ? ext : '.png';
+    const uid = String(req.user?.id || 'u').replace(/[^a-zA-Z0-9_-]/g, '');
+    cb(null, `avatar-${uid}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${safeExt}`);
+  }
+});
+
+const avatarUpload = multer({
+  storage: avatarStorage,
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    const mime = String(file.mimetype || '').toLowerCase();
+    if (mime === 'image/svg+xml' || /\.svg$/i.test(file.originalname || '')) {
+      return cb(new Error('出于安全限制，头像不支持 SVG 格式，请上传 PNG / JPG / WEBP / GIF'));
+    }
+    if (mime.startsWith('image/') || /\.(png|jpe?g|webp|gif)$/i.test(file.originalname || '')) {
+      cb(null, true);
+    } else {
+      cb(new Error('仅支持 PNG / JPG / WEBP / GIF 格式的头像图片'));
+    }
+  }
+});
+
+function removeOldAvatarFile(avatarUrl) {
+  if (!avatarUrl || typeof avatarUrl !== 'string' || !avatarUrl.startsWith('/media/avatars/')) return;
+  const filename = path.basename(avatarUrl);
+  const fullPath = path.join(AVATARS_DIR, filename);
+  try {
+    if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+  } catch {
+    // ignore
+  }
+}
+
+// Upload custom avatar image (strict magic-byte validation, max 5MB)
+router.post('/avatar', requireAuth, (req, res) => {
+  avatarUpload.single('file')(req, res, (err) => {
+    if (err) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({ error: '头像图片不能超过 5MB' });
+      }
+      return res.status(400).json({ error: err.message || '头像上传失败' });
+    }
+    if (!req.file) {
+      return res.status(400).json({ error: '请选择要上传的头像图片' });
+    }
+
+    const detectedMime = detectImageMagicBytes(req.file.path);
+    if (!detectedMime) {
+      try {
+        fs.unlinkSync(req.file.path);
+      } catch {
+        // ignore
+      }
+      writeAuditLog({
+        level: 'security',
+        category: 'auth',
+        action: 'avatar_rejected_invalid_magic_bytes',
+        req,
+        targetType: 'user',
+        targetId: req.user.id
+      });
+      return res.status(400).json({ error: '文件内容校验未通过，请上传真实的 PNG / JPG / WEBP / GIF 图片' });
+    }
+
+    const existing = db.prepare('SELECT avatar_url FROM users WHERE id = ?').get(req.user.id);
+    const nextAvatarUrl = `/media/avatars/${req.file.filename}`;
+
+    db.prepare("UPDATE users SET avatar_url = ?, updated_at = datetime('now') WHERE id = ?").run(
+      nextAvatarUrl,
+      req.user.id
+    );
+
+    if (existing?.avatar_url && existing.avatar_url !== nextAvatarUrl) {
+      removeOldAvatarFile(existing.avatar_url);
+    }
+
+    const updated = serializeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id));
+    writeAuditLog({
+      level: 'info',
+      category: 'auth',
+      action: 'avatar_updated',
+      req,
+      targetType: 'user',
+      targetId: req.user.id
+    });
+
+    return res.json({ user: updated });
+  });
+});
+
+// Update own profile (explicitly whitelisted fields only — never allows changing role/status/credits)
 router.put('/profile', requireAuth, (req, res) => {
-  const { display_name, bio, email } = req.body || {};
+  const { display_name, bio, email, avatar_url } = req.body || {};
   const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
   if (!existing) return res.status(404).json({ error: '用户不存在' });
 
@@ -369,6 +470,21 @@ router.put('/profile', requireAuth, (req, res) => {
     display_name !== undefined ? String(display_name).trim().slice(0, 40) : existing.display_name;
   const nextBio = bio !== undefined ? String(bio).trim().slice(0, 200) : existing.bio;
   let nextEmail = existing.email;
+  let nextAvatarUrl = existing.avatar_url || '';
+
+  if (avatar_url !== undefined) {
+    const cleanAv = String(avatar_url || '').trim();
+    if (cleanAv === '' || /^preset:[a-z0-9_-]{1,32}$/.test(cleanAv)) {
+      if (existing.avatar_url && existing.avatar_url.startsWith('/media/avatars/')) {
+        removeOldAvatarFile(existing.avatar_url);
+      }
+      nextAvatarUrl = cleanAv;
+    } else if (cleanAv.startsWith('/media/avatars/') && !cleanAv.includes('..') && !cleanAv.includes('\\')) {
+      nextAvatarUrl = cleanAv;
+    } else {
+      return res.status(400).json({ error: '头像地址格式无效' });
+    }
+  }
 
   if (email !== undefined && String(email).trim().toLowerCase() !== existing.email.toLowerCase()) {
     const eCheck = validateEmail(email);
@@ -382,9 +498,9 @@ router.put('/profile', requireAuth, (req, res) => {
 
   db.prepare(`
     UPDATE users
-    SET display_name = ?, bio = ?, email = ?, updated_at = datetime('now')
+    SET display_name = ?, bio = ?, email = ?, avatar_url = ?, updated_at = datetime('now')
     WHERE id = ?
-  `).run(nextDisplayName || existing.username, nextBio, nextEmail, req.user.id);
+  `).run(nextDisplayName || existing.username, nextBio, nextEmail, nextAvatarUrl, req.user.id);
 
   const updated = serializeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id));
   writeAuditLog({

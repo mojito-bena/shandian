@@ -2,10 +2,19 @@ import { Router } from 'express';
 import crypto from 'node:crypto';
 import { db, safeJsonParse } from '../db.js';
 import { ADAPTER_METADATA } from '../adapters/index.js';
+import { isScapiConfigured } from '../adapters/scapiAdapter.js';
+import { getModelCapabilities, getModelPricing } from '../config/scapiModels.js';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
 import { writeAuditLog } from '../utils/audit.js';
 
 const router = Router();
+
+function computeProviderHasKey(row) {
+  if (row.provider_type === 'scapi-env') {
+    return isScapiConfigured();
+  }
+  return Boolean(row.provider_api_key);
+}
 
 function serializeModelForAdmin(row) {
   return {
@@ -13,13 +22,15 @@ function serializeModelForAdmin(row) {
     provider_id: row.provider_id,
     provider_name: row.provider_name || '',
     provider_type: row.provider_type || '',
-    provider_has_key: Boolean(row.provider_api_key),
+    provider_has_key: computeProviderHasKey(row),
     display_name: row.display_name,
     model_key: row.model_key,
     media_type: row.media_type,
     adapter_type: row.adapter_type,
     supports_reference: Boolean(row.supports_reference),
     description: row.description,
+    capabilities: getModelCapabilities(row),
+    pricing: getModelPricing(row),
     config: safeJsonParse(row.config_json, {}),
     is_enabled: Boolean(row.is_enabled),
     sort_order: row.sort_order,
@@ -28,20 +39,22 @@ function serializeModelForAdmin(row) {
   };
 }
 
-// Sanitized model projection for regular users (no server/provider/key metadata exposed)
+// Sanitized model projection for regular users (no server/provider/key/endpoint metadata exposed)
 function serializeModelForUser(row) {
   return {
     id: row.id,
     provider_id: '',
-    provider_name: row.provider_type === 'mock' ? '内置演示' : '云端模型',
+    provider_name: row.provider_type === 'mock' ? '内置演示' : row.provider_type === 'scapi-env' ? 'SCAPI 引擎' : '云端模型',
     provider_type: row.provider_type === 'mock' ? 'mock' : 'cloud',
-    provider_has_key: Boolean(row.provider_api_key),
+    provider_has_key: computeProviderHasKey(row),
     display_name: row.display_name,
     model_key: '',
     media_type: row.media_type,
     adapter_type: row.adapter_type,
     supports_reference: Boolean(row.supports_reference),
     description: row.description,
+    capabilities: getModelCapabilities(row),
+    pricing: getModelPricing(row),
     config: {},
     is_enabled: Boolean(row.is_enabled),
     sort_order: row.sort_order

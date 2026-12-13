@@ -5,9 +5,11 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Coins,
   Download,
   Edit3,
   Eye,
+  History,
   Image as ImageIcon,
   ImagePlus,
   Layers,
@@ -24,6 +26,7 @@ import {
   X
 } from 'lucide-vue-next';
 import { api } from '../api/client';
+import { getModelUnitCredits } from '../utils/avatar';
 import type { CreateGenerationPayload, EcomStyle, GenerationItem, StudioModel } from '../types';
 
 const MAX_REFS = 8;
@@ -88,9 +91,17 @@ export interface EcomRefSlot {
   isPromptModified: boolean;
   aspectRatio: string;
   isCustomRatio: boolean;
+  modelId: string;
+  isCustomModel: boolean;
+  resolution: string;
+  isCustomResolution: boolean;
+  outputFormat: string;
+  isCustomFormat: boolean;
   optimizing: boolean;
   submitting: boolean;
   lastJobId: string;
+  jobHistoryIds: string[];
+  activeHistoryIndex: number;
 }
 
 const props = defineProps<{
@@ -98,6 +109,7 @@ const props = defineProps<{
   generations: GenerationItem[];
   styles: EcomStyle[];
   isAdmin?: boolean;
+  userCredits?: number;
 }>();
 
 const emit = defineEmits<{
@@ -113,6 +125,8 @@ const emit = defineEmits<{
 const selectedModelId = ref<string>('');
 const selectedStyleId = ref<string>('');
 const globalAspectRatio = ref<string>('1:1');
+const resolution = ref<string>('1K');
+const outputFormat = ref<string>('png');
 const mainImageUrl = ref<string>('');
 const slots = ref<EcomRefSlot[]>([]);
 
@@ -169,6 +183,33 @@ const currentModel = computed(() =>
   imageModels.value.find((m) => m.id === selectedModelId.value)
 );
 
+const availableResolutions = computed(() => {
+  const list = currentModel.value?.capabilities?.resolutions;
+  return list && list.length > 0 ? list : ['1K'];
+});
+
+const availableFormats = computed(() => {
+  const list = (currentModel.value?.capabilities?.formats || []).filter((f) => f !== 'auto');
+  return list.length > 0 ? list : ['png'];
+});
+
+watch(
+  currentModel,
+  (model) => {
+    const cap = model?.capabilities;
+    if (!cap) return;
+    if (cap.resolutions?.length && !cap.resolutions.includes(resolution.value)) {
+      resolution.value = cap.defaultResolution || cap.resolutions[0] || '1K';
+    }
+    const cleanFormats = (cap.formats || []).filter((f) => f !== 'auto');
+    if (cleanFormats.length && !cleanFormats.includes(outputFormat.value)) {
+      const preferred = cap.defaultFormat && cap.defaultFormat !== 'auto' ? cap.defaultFormat : cleanFormats[0];
+      outputFormat.value = preferred || 'png';
+    }
+  },
+  { immediate: true }
+);
+
 const canGenerateAll = computed(
   () => Boolean(mainImageUrl.value) && slots.value.length > 0 && Boolean(selectedModelId.value)
 );
@@ -203,6 +244,109 @@ watch(globalAspectRatio, (nextRatio) => {
     }
   }
 });
+
+// Sync global model / resolution / format to slots that haven't been customized individually
+watch(selectedModelId, (nextModelId) => {
+  for (const slot of slots.value) {
+    if (!slot.isCustomModel) {
+      slot.modelId = nextModelId;
+      syncSlotParamsWithModel(slot);
+    }
+  }
+});
+
+watch(resolution, (nextRes) => {
+  for (const slot of slots.value) {
+    if (!slot.isCustomResolution && getSlotResolutions(slot).includes(nextRes)) {
+      slot.resolution = nextRes;
+    }
+  }
+});
+
+watch(outputFormat, (nextFmt) => {
+  for (const slot of slots.value) {
+    if (!slot.isCustomFormat && getSlotFormats(slot).includes(nextFmt)) {
+      slot.outputFormat = nextFmt;
+    }
+  }
+});
+
+function getSlotModel(slot: EcomRefSlot): StudioModel | undefined {
+  return imageModels.value.find((m) => m.id === (slot.modelId || selectedModelId.value)) || currentModel.value;
+}
+
+const globalUnitCredits = computed(() => getModelUnitCredits(currentModel.value, resolution.value));
+
+function getSlotCredits(slot: EcomRefSlot): number {
+  return getModelUnitCredits(getSlotModel(slot), slot.resolution || resolution.value);
+}
+
+const totalBatchCredits = computed(() =>
+  slots.value.reduce((sum, slot) => sum + getSlotCredits(slot), 0)
+);
+
+function getSlotResolutions(slot: EcomRefSlot): string[] {
+  const list = getSlotModel(slot)?.capabilities?.resolutions;
+  return list && list.length > 0 ? list : ['1K'];
+}
+
+function getSlotFormats(slot: EcomRefSlot): string[] {
+  const list = (getSlotModel(slot)?.capabilities?.formats || []).filter((f) => f !== 'auto');
+  return list.length > 0 ? list : ['png'];
+}
+
+function getSlotFormatLabel(slot: EcomRefSlot, fmt: string): string {
+  return getSlotModel(slot)?.capabilities?.formatLabels?.[fmt] || fmt.toUpperCase();
+}
+
+function syncSlotParamsWithModel(slot: EcomRefSlot) {
+  const model = getSlotModel(slot);
+  const cap = model?.capabilities;
+  const resolutions = getSlotResolutions(slot);
+  if (!resolutions.includes(slot.resolution)) {
+    slot.resolution =
+      cap?.defaultResolution && resolutions.includes(cap.defaultResolution)
+        ? cap.defaultResolution
+        : resolutions[0] || '1K';
+  }
+  const formats = getSlotFormats(slot);
+  if (!formats.includes(slot.outputFormat)) {
+    slot.outputFormat =
+      cap?.defaultFormat && cap.defaultFormat !== 'auto' && formats.includes(cap.defaultFormat)
+        ? cap.defaultFormat
+        : formats[0] || 'png';
+  }
+}
+
+function onSlotModelChange(slot: EcomRefSlot, nextModelId: string) {
+  slot.modelId = nextModelId;
+  slot.isCustomModel = nextModelId !== selectedModelId.value;
+  syncSlotParamsWithModel(slot);
+}
+
+function setSlotResolution(slot: EcomRefSlot, nextRes: string) {
+  slot.resolution = nextRes;
+  slot.isCustomResolution = nextRes !== resolution.value;
+}
+
+function setSlotFormat(slot: EcomRefSlot, nextFmt: string) {
+  slot.outputFormat = nextFmt;
+  slot.isCustomFormat = nextFmt !== outputFormat.value;
+}
+
+function resetSlotConfig(slot: EcomRefSlot) {
+  slot.modelId = selectedModelId.value;
+  slot.isCustomModel = false;
+  slot.resolution = resolution.value;
+  slot.isCustomResolution = false;
+  slot.outputFormat = outputFormat.value;
+  slot.isCustomFormat = false;
+  syncSlotParamsWithModel(slot);
+}
+
+function isSlotConfigCustomized(slot: EcomRefSlot) {
+  return slot.isCustomModel || slot.isCustomResolution || slot.isCustomFormat;
+}
 
 function selectStyle(style: EcomStyle) {
   selectedStyleId.value = style.id;
@@ -346,9 +490,46 @@ async function deleteEditingStyle() {
   }
 }
 
+function mediaSrc(item: GenerationItem | undefined) {
+  if (!item?.output_url) return '';
+  const sep = item.output_url.includes('?') ? '&' : '?';
+  return `${item.output_url}${sep}v=${encodeURIComponent(item.updated_at || item.id)}`;
+}
+
+// Returns up to 3 recent generations for this independent slot window: [latest, prev1, prev2]
+function getSlotHistoryJobs(slot: EcomRefSlot): GenerationItem[] {
+  const ids = slot.jobHistoryIds?.length
+    ? slot.jobHistoryIds
+    : slot.lastJobId
+      ? [slot.lastJobId]
+      : [];
+  const items: GenerationItem[] = [];
+  for (const id of ids) {
+    const found = props.generations.find((g) => g.id === id);
+    if (found && !items.some((x) => x.id === found.id)) {
+      items.push(found);
+    }
+    if (items.length >= 3) break;
+  }
+  return items;
+}
+
+// Currently displayed job inside this slot's Stage 4 window
 function getSlotJob(slot: EcomRefSlot): GenerationItem | undefined {
-  if (!slot.lastJobId) return undefined;
-  return props.generations.find((g) => g.id === slot.lastJobId);
+  const history = getSlotHistoryJobs(slot);
+  if (history.length === 0) return undefined;
+  const idx = Math.max(0, Math.min(slot.activeHistoryIndex || 0, history.length - 1));
+  return history[idx];
+}
+
+// Most recent previously succeeded image (used as faded background while re-generating)
+function getSlotPreviousSucceededJob(slot: EcomRefSlot): GenerationItem | undefined {
+  const history = getSlotHistoryJobs(slot);
+  return history.slice(1).find((j) => j.status === 'succeeded' && Boolean(j.output_url));
+}
+
+function selectSlotHistoryIndex(slot: EcomRefSlot, idx: number) {
+  slot.activeHistoryIndex = idx;
 }
 
 function makeUid() {
@@ -420,9 +601,17 @@ async function uploadBatchFiles(fileList: File[]) {
       isPromptModified: false,
       aspectRatio: globalAspectRatio.value,
       isCustomRatio: false,
+      modelId: selectedModelId.value,
+      isCustomModel: false,
+      resolution: resolution.value,
+      isCustomResolution: false,
+      outputFormat: outputFormat.value,
+      isCustomFormat: false,
       optimizing: false,
       submitting: false,
-      lastJobId: ''
+      lastJobId: '',
+      jobHistoryIds: [],
+      activeHistoryIndex: 0
     }));
     slots.value = [...slots.value, ...newSlots].slice(0, MAX_REFS);
     emit('notify', { type: 'success', message: `成功添加 ${newSlots.length} 张竞品参考图` });
@@ -531,26 +720,38 @@ function generateSingleSlot(slot: EcomRefSlot) {
     emit('notify', { type: 'error', message: '请先在最左侧上传 1 张「产品主图」' });
     return;
   }
-  if (!selectedModelId.value) {
+  const targetModelId = slot.modelId || selectedModelId.value;
+  if (!targetModelId) {
     emit('notify', { type: 'error', message: '请先在设置中启用至少一个生图模型' });
     return;
   }
+  if (slot.submitting) return;
   const cleanPrompt = slot.prompt.trim() || activeStylePrompt.value;
   slot.submitting = true;
+  const idemKey =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `ecom-${crypto.randomUUID()}`
+      : `ecom-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 
   emit(
     'createJob',
     {
       mode: 'ecom',
-      model_id: selectedModelId.value,
+      model_id: targetModelId,
       prompt: cleanPrompt,
       aspect_ratio: slot.aspectRatio || globalAspectRatio.value,
+      resolution: slot.resolution || resolution.value,
+      output_format: slot.outputFormat || outputFormat.value,
       count: 1,
       main_image_url: mainImageUrl.value,
-      reference_images: [slot.url]
+      reference_images: [slot.url],
+      idempotency_key: idemKey
     },
     (created) => {
       slot.lastJobId = created.id;
+      const nextHistory = [created.id, ...(slot.jobHistoryIds || []).filter((id) => id !== created.id)].slice(0, 6);
+      slot.jobHistoryIds = nextHistory;
+      slot.activeHistoryIndex = 0;
       slot.submitting = false;
     }
   );
@@ -612,9 +813,18 @@ function loadFromGeneration(item: GenerationItem) {
       isPromptModified: item.prompt !== activeStylePrompt.value,
       aspectRatio: item.aspect_ratio || globalAspectRatio.value,
       isCustomRatio: false,
+      modelId: item.model_id || selectedModelId.value,
+      isCustomModel: false,
+      resolution: item.resolution || resolution.value,
+      isCustomResolution: false,
+      outputFormat:
+        item.output_format && item.output_format !== 'auto' ? item.output_format : outputFormat.value,
+      isCustomFormat: false,
       optimizing: false,
       submitting: false,
-      lastJobId: ''
+      lastJobId: '',
+      jobHistoryIds: [],
+      activeHistoryIndex: 0
     }));
   }
 }
@@ -688,10 +898,71 @@ defineExpose({ loadFromGeneration });
             全部统一
           </button>
         </div>
+
+        <!-- Resolution & Format selectors -->
+        <div
+          v-if="availableResolutions.length > 1 || availableFormats.length > 1"
+          class="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1 dark:border-white/[0.09] dark:bg-[#141926]"
+        >
+          <div class="flex items-center gap-1">
+            <span class="text-[11px] text-slate-500 dark:text-slate-400">清晰度:</span>
+            <button
+              v-for="res in availableResolutions"
+              :key="res"
+              type="button"
+              @click="resolution = res"
+              class="rounded-md px-1.5 py-0.5 text-[11px] font-medium transition"
+              :class="
+                resolution === res
+                  ? 'bg-indigo-500 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/[0.06]'
+              "
+            >
+              {{ res }}
+            </button>
+          </div>
+          <div v-if="availableFormats.length > 1" class="flex items-center gap-1 border-l border-slate-200 pl-2 dark:border-white/[0.09]">
+            <span class="text-[11px] text-slate-500 dark:text-slate-400">格式:</span>
+            <select
+              v-model="outputFormat"
+              class="rounded-md bg-transparent text-[11px] font-medium text-slate-700 outline-none dark:bg-[#141926] dark:text-slate-200"
+            >
+              <option v-for="fmt in availableFormats" :key="fmt" :value="fmt">
+                {{ fmt === 'auto' ? '自动' : fmt.toUpperCase() }}
+              </option>
+            </select>
+          </div>
+        </div>
       </div>
 
-      <!-- Generate All Primary Button -->
-      <div class="flex items-center gap-2">
+      <!-- Generate All Primary Button + Live Credit Cost Indicator -->
+      <div class="flex flex-wrap items-center gap-2.5">
+        <div
+          class="flex items-center gap-1.5 rounded-xl border border-amber-200/90 bg-amber-50/85 px-2.5 py-1.5 text-[11px] font-medium text-amber-900 dark:border-amber-400/25 dark:bg-amber-500/12 dark:text-amber-200"
+        >
+          <Coins class="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-300" />
+          <template v-if="slots.length > 0">
+            <span>
+              预计共耗
+              <strong class="font-mono font-bold">{{ totalBatchCredits }}</strong> 积分
+            </span>
+          </template>
+          <template v-else>
+            <span>
+              当前模型
+              <strong class="font-mono font-bold">
+                {{ globalUnitCredits === 0 ? '免费' : `${globalUnitCredits} 积分/张` }}
+              </strong>
+            </span>
+          </template>
+          <span v-if="props.isAdmin" class="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-semibold">
+            管理员免扣
+          </span>
+          <span v-else-if="props.userCredits !== undefined" class="font-mono text-[10px] opacity-80">
+            · 余额 {{ props.userCredits.toLocaleString() }}
+          </span>
+        </div>
+
         <button
           type="button"
           :disabled="!canGenerateAll || submittingAll"
@@ -700,7 +971,11 @@ defineExpose({ loadFromGeneration });
         >
           <Loader2 v-if="submittingAll" class="h-3.5 w-3.5 animate-spin" />
           <Layers v-else class="h-3.5 w-3.5" />
-          <span>全部生图 ({{ slots.length }} 张)</span>
+          <span>
+            全部生图 ({{ slots.length }} 张{{
+              slots.length > 0 && totalBatchCredits > 0 ? ` · ${totalBatchCredits} 积分` : ''
+            }})
+          </span>
         </button>
       </div>
     </div>
@@ -1084,51 +1359,165 @@ defineExpose({ loadFromGeneration });
                   />
                 </div>
 
-                <!-- Per-image Aspect Ratio & Single Generate CTA -->
-                <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-white/[0.06]">
-                  <div class="flex flex-wrap items-center gap-1">
-                    <span class="mr-0.5 text-[11px] text-slate-500 dark:text-slate-400">比例:</span>
+                <!-- Unified, Harmonious Parameter Rows: Model / Resolution / Format + Aspect Ratio + Single Generate CTA -->
+                <div class="space-y-2 border-t border-slate-100 pt-2.5 dark:border-white/[0.06]">
+                  <!-- Row 1: Model, Resolution & Format (matching exact pill aesthetic of Aspect Ratio) -->
+                  <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                    <!-- Model -->
+                    <div class="flex items-center gap-1.5">
+                      <span class="shrink-0 text-[11px] text-slate-500 dark:text-slate-400">模型:</span>
+                      <select
+                        :value="slot.modelId || selectedModelId"
+                        @change="onSlotModelChange(slot, ($event.target as HTMLSelectElement).value)"
+                        class="max-w-[160px] rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-800 outline-none transition hover:bg-white focus:border-indigo-400 focus:bg-white dark:border-white/[0.08] dark:bg-[#141926] dark:text-slate-200 dark:focus:border-indigo-400"
+                      >
+                        <option v-for="m in imageModels" :key="m.id" :value="m.id">
+                          {{ m.display_name }}
+                        </option>
+                      </select>
+                    </div>
+
+                    <!-- Resolution -->
+                    <div class="flex items-center gap-1">
+                      <span class="mr-0.5 text-[11px] text-slate-500 dark:text-slate-400">清晰度:</span>
+                      <button
+                        v-for="res in getSlotResolutions(slot)"
+                        :key="res"
+                        type="button"
+                        @click="setSlotResolution(slot, res)"
+                        class="rounded-lg border px-1.5 py-0.5 text-[11px] font-medium transition"
+                        :class="
+                          slot.resolution === res
+                            ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-400/60 dark:bg-indigo-500/20 dark:text-indigo-200'
+                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-white dark:border-white/[0.08] dark:bg-[#141926] dark:text-slate-400 dark:hover:text-slate-200'
+                        "
+                      >
+                        {{ res }}
+                      </button>
+                    </div>
+
+                    <!-- Format -->
+                    <div class="flex items-center gap-1">
+                      <span class="mr-0.5 text-[11px] text-slate-500 dark:text-slate-400">格式:</span>
+                      <template v-if="getSlotFormats(slot).length <= 3">
+                        <button
+                          v-for="fmt in getSlotFormats(slot)"
+                          :key="fmt"
+                          type="button"
+                          @click="setSlotFormat(slot, fmt)"
+                          class="rounded-lg border px-1.5 py-0.5 text-[11px] font-medium transition"
+                          :class="
+                            slot.outputFormat === fmt
+                              ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-400/60 dark:bg-indigo-500/20 dark:text-indigo-200'
+                              : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-white dark:border-white/[0.08] dark:bg-[#141926] dark:text-slate-400 dark:hover:text-slate-200'
+                          "
+                        >
+                          {{ fmt.toUpperCase() }}
+                        </button>
+                      </template>
+                      <select
+                        v-else
+                        :value="slot.outputFormat"
+                        @change="setSlotFormat(slot, ($event.target as HTMLSelectElement).value)"
+                        class="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-800 outline-none transition hover:bg-white focus:border-indigo-400 focus:bg-white dark:border-white/[0.08] dark:bg-[#141926] dark:text-slate-200 dark:focus:border-indigo-400"
+                      >
+                        <option v-for="fmt in getSlotFormats(slot)" :key="fmt" :value="fmt">
+                          {{ getSlotFormatLabel(slot, fmt) }}
+                        </option>
+                      </select>
+                    </div>
+
+                    <!-- Reset independent settings -->
                     <button
-                      v-for="r in aspectRatios"
-                      :key="r.value"
+                      v-if="isSlotConfigCustomized(slot)"
                       type="button"
-                      @click="setSlotRatio(slot, r.value)"
-                      class="rounded-lg border px-1.5 py-0.5 text-[11px] font-medium transition"
+                      @click="resetSlotConfig(slot)"
+                      class="ml-auto flex items-center gap-1 rounded-lg border border-amber-200/80 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 transition hover:bg-amber-100 dark:border-amber-400/30 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
+                      title="恢复为顶部全局模型/清晰度/格式"
+                    >
+                      <RotateCcw class="h-2.5 w-2.5" />
+                      <span>恢复默认</span>
+                    </button>
+                  </div>
+
+                  <!-- Row 2: Aspect Ratio Pills + Per-Slot Credit Cost + Single Generate CTA -->
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-1">
+                      <span class="mr-0.5 text-[11px] text-slate-500 dark:text-slate-400">比例:</span>
+                      <button
+                        v-for="r in aspectRatios"
+                        :key="r.value"
+                        type="button"
+                        @click="setSlotRatio(slot, r.value)"
+                        class="rounded-lg border px-1.5 py-0.5 text-[11px] font-medium transition"
+                        :class="
+                          slot.aspectRatio === r.value
+                            ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-400/60 dark:bg-indigo-500/20 dark:text-indigo-200'
+                            : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-white dark:border-white/[0.08] dark:bg-[#141926] dark:text-slate-400 dark:hover:text-slate-200'
+                        "
+                      >
+                        {{ r.label }}
+                      </button>
+                      <span
+                        v-if="slot.isCustomRatio"
+                        class="ml-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+                      >
+                        独立
+                      </span>
+                    </div>
+
+                    <div class="flex items-center gap-2">
+                      <span
+                        class="inline-flex items-center gap-1 rounded-lg border border-amber-200/80 bg-amber-50/85 px-2 py-1 font-mono text-[11px] font-semibold text-amber-800 dark:border-amber-400/25 dark:bg-amber-500/12 dark:text-amber-200"
+                        :title="props.isAdmin ? '管理员免扣积分（以下为标准参考费率）' : '本次单独生图需消耗的积分'"
+                      >
+                        <Coins class="h-3 w-3 text-amber-600 dark:text-amber-300" />
+                        <span>{{ getSlotCredits(slot) === 0 ? '免费' : `${getSlotCredits(slot)} 积分` }}</span>
+                      </span>
+
+                      <button
+                        type="button"
+                        :disabled="!mainImageUrl || slot.submitting"
+                        @click="generateSingleSlot(slot)"
+                        class="flex items-center gap-1.5 rounded-xl bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-400 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
+                      >
+                        <Loader2 v-if="slot.submitting" class="h-3.5 w-3.5 animate-spin" />
+                        <Play v-else class="h-3.5 w-3.5 fill-current" />
+                        <span>单独生图</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- STAGE 4: ALWAYS-RESERVED Generated Image Preview Column (with fade-out previous preview & last 2 history viewer) -->
+              <div class="flex flex-col gap-2 border-t border-slate-100 pt-3 dark:border-white/[0.06] md:col-span-3 md:border-l md:border-t-0 md:pl-4 md:pt-0">
+                <div class="flex items-center justify-between gap-1 text-xs">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="font-semibold text-slate-700 dark:text-slate-200">生成图片</span>
+                    <span
+                      v-if="getSlotHistoryJobs(slot).length > 1"
+                      class="rounded-full px-1.5 py-0.5 text-[9px] font-semibold"
                       :class="
-                        slot.aspectRatio === r.value
-                          ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-400/60 dark:bg-indigo-500/20 dark:text-indigo-200'
-                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-white dark:border-white/[0.08] dark:bg-[#141926] dark:text-slate-400 dark:hover:text-slate-200'
+                        (slot.activeHistoryIndex || 0) === 0
+                          ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/25 dark:text-indigo-200'
+                          : 'bg-amber-50 text-amber-700 dark:bg-amber-500/25 dark:text-amber-200'
                       "
                     >
-                      {{ r.label }}
-                    </button>
-                    <span
-                      v-if="slot.isCustomRatio"
-                      class="ml-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
-                    >
-                      独立
+                      {{ (slot.activeHistoryIndex || 0) === 0 ? '最新' : `前第 ${slot.activeHistoryIndex} 张` }}
                     </span>
                   </div>
 
                   <button
+                    v-if="(slot.activeHistoryIndex || 0) > 0"
                     type="button"
-                    :disabled="!mainImageUrl || slot.submitting"
-                    @click="generateSingleSlot(slot)"
-                    class="flex items-center gap-1.5 rounded-xl bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-400 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
+                    @click="selectSlotHistoryIndex(slot, 0)"
+                    class="text-[10px] font-medium text-indigo-600 underline hover:text-indigo-500 dark:text-indigo-300"
                   >
-                    <Loader2 v-if="slot.submitting" class="h-3.5 w-3.5 animate-spin" />
-                    <Play v-else class="h-3.5 w-3.5 fill-current" />
-                    <span>单独生图</span>
+                    看最新
                   </button>
-                </div>
-              </div>
-
-              <!-- STAGE 4: ALWAYS-RESERVED Generated Image Preview Column -->
-              <div class="flex flex-col gap-2 border-t border-slate-100 pt-3 dark:border-white/[0.06] md:col-span-3 md:border-l md:border-t-0 md:pl-4 md:pt-0">
-                <div class="flex items-center justify-between text-xs">
-                  <span class="font-semibold text-slate-700 dark:text-slate-200">生成图片</span>
                   <span
-                    v-if="getSlotJob(slot)?.status === 'succeeded'"
+                    v-else-if="getSlotJob(slot)?.status === 'succeeded'"
                     class="flex items-center gap-1 text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
                   >
                     <CheckCircle2 class="h-3 w-3" />
@@ -1140,100 +1529,192 @@ defineExpose({ loadFromGeneration });
                   >
                     {{ getSlotJob(slot)?.progress || 0 }}%
                   </span>
-                  <span v-else class="text-[10px] text-slate-400 dark:text-slate-500">
+                  <span v-else class="text-[10px] text-slate-400 dark:text-slate-400">
                     {{ slot.aspectRatio }}
                   </span>
                 </div>
 
-                <!-- 4a. Queued / Running -->
-                <div
-                  v-if="getSlotJob(slot)?.status === 'queued' || getSlotJob(slot)?.status === 'running'"
-                  class="flex aspect-square flex-col items-center justify-center rounded-xl border border-indigo-200/80 p-3 text-center animate-shimmer dark:border-indigo-400/25"
-                >
-                  <Loader2 class="mb-2 h-5 w-5 animate-spin text-indigo-500 dark:text-indigo-300" />
-                  <p class="text-[11px] font-medium text-slate-700 dark:text-slate-200">
-                    {{ getSlotJob(slot)?.remote_status || '正在渲染...' }}
-                  </p>
-                  <div class="mt-2 h-1.5 w-24 overflow-hidden rounded-full bg-slate-200 dark:bg-white/[0.08]">
+                <!-- Main Preview Viewport with smooth fade-out/fade-in transition -->
+                <div class="relative aspect-square overflow-hidden rounded-xl">
+                  <Transition name="ecom-fade" mode="out-in">
+                    <!-- 4a. Queued / Running (softly fades previous succeeded image underneath if available) -->
                     <div
-                      class="h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400 transition-all"
-                      :style="{ width: `${Math.max(10, getSlotJob(slot)?.progress || 10)}%` }"
-                    />
-                  </div>
+                      v-if="getSlotJob(slot)?.status === 'queued' || getSlotJob(slot)?.status === 'running'"
+                      :key="`loading-${getSlotJob(slot)?.id}`"
+                      class="relative flex h-full w-full flex-col items-center justify-center rounded-xl border border-indigo-200/80 p-3 text-center dark:border-indigo-400/25"
+                      :class="getSlotPreviousSucceededJob(slot) ? 'bg-slate-900/75' : 'animate-shimmer'"
+                    >
+                      <img
+                        v-if="getSlotPreviousSucceededJob(slot)"
+                        :src="mediaSrc(getSlotPreviousSucceededJob(slot))"
+                        alt="上一张生成预览"
+                        class="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30 blur-[1px] transition-opacity duration-500"
+                      />
+                      <div class="relative z-10 flex flex-col items-center">
+                        <Loader2 class="mb-2 h-5 w-5 animate-spin text-indigo-500 dark:text-indigo-300" />
+                        <p
+                          class="text-[11px] font-medium"
+                          :class="getSlotPreviousSucceededJob(slot) ? 'text-white drop-shadow' : 'text-slate-700 dark:text-slate-200'"
+                        >
+                          {{ getSlotJob(slot)?.remote_status || '正在渲染...' }}
+                        </p>
+                        <div class="mt-2 h-1.5 w-24 overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/[0.15]">
+                          <div
+                            class="h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400 transition-all"
+                            :style="{ width: `${Math.max(10, getSlotJob(slot)?.progress || 10)}%` }"
+                          />
+                        </div>
+                        <span
+                          v-if="getSlotPreviousSucceededJob(slot)"
+                          class="mt-1.5 text-[9px] text-slate-200/90"
+                        >
+                          淡出预览上一张成品
+                        </span>
+                      </div>
+                    </div>
+
+                    <!-- 4b. Failed -->
+                    <div
+                      v-else-if="getSlotJob(slot)?.status === 'failed'"
+                      :key="`failed-${getSlotJob(slot)?.id}`"
+                      class="flex h-full w-full flex-col items-center justify-center rounded-xl border border-rose-200 bg-rose-50/70 p-3 text-center dark:border-rose-500/30 dark:bg-rose-500/10"
+                    >
+                      <AlertCircle class="mb-1.5 h-5 w-5 text-rose-500" />
+                      <p class="text-[11px] font-semibold leading-snug text-rose-700 dark:text-rose-300">
+                        生成图片失败请重试，积分已全部返还
+                      </p>
+                      <p
+                        v-if="getSlotJob(slot)?.error_message"
+                        class="mt-1 line-clamp-2 text-[10px] text-rose-600/80 dark:text-rose-300/80"
+                        :title="getSlotJob(slot)?.error_message"
+                      >
+                        {{ getSlotJob(slot)?.error_message }}
+                      </p>
+                      <button
+                        type="button"
+                        @click="emit('retry', getSlotJob(slot)!)"
+                        class="mt-2 flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-xs hover:bg-slate-50 dark:bg-white/[0.08] dark:text-slate-200"
+                      >
+                        <RefreshCw class="h-3 w-3" />
+                        <span>重试</span>
+                      </button>
+                    </div>
+
+                    <!-- 4c. Succeeded -->
+                    <div
+                      v-else-if="getSlotJob(slot)?.status === 'succeeded'"
+                      :key="`ok-${getSlotJob(slot)?.id}`"
+                      class="group relative h-full w-full cursor-pointer overflow-hidden rounded-xl border border-slate-200 bg-slate-100 dark:border-white/[0.1] dark:bg-[#0b0e16]"
+                      @click="emit('preview', getSlotJob(slot)!)"
+                    >
+                      <img
+                        :src="mediaSrc(getSlotJob(slot))"
+                        alt="生成结果"
+                        class="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                      />
+                      <div class="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1">
+                        <span class="rounded bg-black/60 px-1.5 py-0.5 font-mono text-[9px] font-medium text-white backdrop-blur">
+                          {{ getSlotJob(slot)?.resolution || '1K' }}
+                        </span>
+                      </div>
+                      <div class="absolute inset-0 flex items-center justify-center gap-1.5 bg-black/55 opacity-0 transition group-hover:opacity-100">
+                        <button
+                          type="button"
+                          title="放大预览"
+                          @click.stop="emit('preview', getSlotJob(slot)!)"
+                          class="rounded-lg bg-white/20 p-2 text-white backdrop-blur hover:bg-white/30"
+                        >
+                          <Eye class="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          title="下载原图"
+                          @click.stop="downloadOutput(getSlotJob(slot)!)"
+                          class="rounded-lg bg-indigo-500/90 p-2 text-white hover:bg-indigo-500"
+                        >
+                          <Download class="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          title="重新生成"
+                          @click.stop="generateSingleSlot(slot)"
+                          class="rounded-lg bg-white/20 p-2 text-white backdrop-blur hover:bg-white/30"
+                        >
+                          <RefreshCw class="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <!-- 4d. Reserved Placeholder (Always visible before generation) -->
+                    <div
+                      v-else
+                      key="placeholder"
+                      class="flex h-full w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-4 text-center dark:border-white/[0.12] dark:bg-[#0c101a]"
+                    >
+                      <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-white text-slate-400 shadow-xs ring-1 ring-slate-200/80 dark:bg-white/[0.04] dark:text-slate-500 dark:shadow-none dark:ring-white/[0.07]">
+                        <ImageIcon class="h-4.5 w-4.5" />
+                      </div>
+                      <p class="text-[11px] font-medium text-slate-500 dark:text-slate-300">
+                        生成结果预览位
+                      </p>
+                      <p class="text-[10px] leading-relaxed text-slate-400 dark:text-slate-400">
+                        {{ mainImageUrl ? '点击「单独生图」或「全部生图」后在此展示' : '请先上传最左侧产品主图' }}
+                      </p>
+                    </div>
+                  </Transition>
                 </div>
 
-                <!-- 4b. Failed -->
+                <!-- Per-window History Strip: Latest + Previous 2 Generated Images (fade switch) -->
                 <div
-                  v-else-if="getSlotJob(slot)?.status === 'failed'"
-                  class="flex aspect-square flex-col items-center justify-center rounded-xl border border-rose-200 bg-rose-50/70 p-3 text-center dark:border-rose-500/30 dark:bg-rose-500/10"
+                  v-if="getSlotHistoryJobs(slot).length > 1"
+                  class="space-y-1 rounded-xl border border-slate-200/80 bg-slate-50/70 p-1.5 dark:border-slate-700/70 dark:bg-[#0c101a]"
                 >
-                  <AlertCircle class="mb-1.5 h-5 w-5 text-rose-500" />
-                  <p class="line-clamp-3 text-[10px] text-rose-700 dark:text-rose-300">
-                    {{ getSlotJob(slot)?.error_message || '生成失败' }}
-                  </p>
-                  <button
-                    type="button"
-                    @click="emit('retry', getSlotJob(slot)!)"
-                    class="mt-2 flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-xs hover:bg-slate-50 dark:bg-white/[0.08] dark:text-slate-200"
-                  >
-                    <RefreshCw class="h-3 w-3" />
-                    <span>重试</span>
-                  </button>
-                </div>
-
-                <!-- 4c. Succeeded -->
-                <div
-                  v-else-if="getSlotJob(slot)?.status === 'succeeded'"
-                  class="group relative aspect-square cursor-pointer overflow-hidden rounded-xl border border-slate-200 bg-slate-100 dark:border-white/[0.1] dark:bg-[#0b0e16]"
-                  @click="emit('preview', getSlotJob(slot)!)"
-                >
-                  <img
-                    :src="getSlotJob(slot)?.output_url"
-                    alt="生成结果"
-                    class="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                  />
-                  <div class="absolute inset-0 flex items-center justify-center gap-1.5 bg-black/55 opacity-0 transition group-hover:opacity-100">
+                  <div class="flex items-center justify-between px-1 text-[10px] text-slate-500 dark:text-slate-300">
+                    <span class="flex items-center gap-1 font-medium">
+                      <History class="h-3 w-3 text-indigo-500 dark:text-indigo-300" />
+                      <span>本窗口历史（前 2 张）</span>
+                    </span>
+                    <span class="font-mono text-[9px]">{{ getSlotHistoryJobs(slot).length }} 张</span>
+                  </div>
+                  <div class="grid grid-cols-3 gap-1.5">
                     <button
+                      v-for="(hJob, hIdx) in getSlotHistoryJobs(slot)"
+                      :key="hJob.id"
                       type="button"
-                      title="放大预览"
-                      @click.stop="emit('preview', getSlotJob(slot)!)"
-                      class="rounded-lg bg-white/20 p-2 text-white backdrop-blur hover:bg-white/30"
+                      @click="selectSlotHistoryIndex(slot, hIdx)"
+                      class="group/hist relative aspect-square overflow-hidden rounded-lg border-2 transition-all"
+                      :class="
+                        (slot.activeHistoryIndex || 0) === hIdx
+                          ? 'border-indigo-500 ring-1 ring-indigo-400/50 dark:border-indigo-400'
+                          : 'border-slate-200 opacity-75 hover:border-indigo-300 hover:opacity-100 dark:border-slate-700'
+                      "
+                      :title="hIdx === 0 ? '最新生成' : `前第 ${hIdx} 张 (${hJob.model_name})`"
                     >
-                      <Eye class="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      title="下载原图"
-                      @click.stop="downloadOutput(getSlotJob(slot)!)"
-                      class="rounded-lg bg-indigo-500/90 p-2 text-white hover:bg-indigo-500"
-                    >
-                      <Download class="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      title="重新生成"
-                      @click.stop="generateSingleSlot(slot)"
-                      class="rounded-lg bg-white/20 p-2 text-white backdrop-blur hover:bg-white/30"
-                    >
-                      <RefreshCw class="h-4 w-4" />
+                      <img
+                        v-if="hJob.status === 'succeeded' && hJob.output_url"
+                        :src="mediaSrc(hJob)"
+                        :alt="hIdx === 0 ? '最新' : `前${hIdx}`"
+                        class="h-full w-full object-cover"
+                      />
+                      <div
+                        v-else-if="hJob.status === 'running' || hJob.status === 'queued'"
+                        class="flex h-full w-full items-center justify-center bg-indigo-50 dark:bg-indigo-500/20"
+                      >
+                        <Loader2 class="h-3.5 w-3.5 animate-spin text-indigo-500" />
+                      </div>
+                      <div
+                        v-else
+                        class="flex h-full w-full items-center justify-center bg-rose-50 text-rose-500 dark:bg-rose-500/15"
+                      >
+                        <AlertCircle class="h-3.5 w-3.5" />
+                      </div>
+                      <span
+                        class="absolute bottom-0.5 left-0.5 rounded bg-black/70 px-1 py-px text-[8px] font-semibold text-white"
+                      >
+                        {{ hIdx === 0 ? '最新' : `前${hIdx}` }}
+                      </span>
                     </button>
                   </div>
-                </div>
-
-                <!-- 4d. Reserved Placeholder (Always visible before generation) -->
-                <div
-                  v-else
-                  class="flex aspect-square flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-4 text-center dark:border-white/[0.12] dark:bg-[#0c101a]"
-                >
-                  <div class="flex h-9 w-9 items-center justify-center rounded-xl bg-white text-slate-400 shadow-xs ring-1 ring-slate-200/80 dark:bg-white/[0.04] dark:text-slate-500 dark:shadow-none dark:ring-white/[0.07]">
-                    <ImageIcon class="h-4.5 w-4.5" />
-                  </div>
-                  <p class="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    生成结果预览位
-                  </p>
-                  <p class="text-[10px] leading-relaxed text-slate-400 dark:text-slate-500">
-                    {{ mainImageUrl ? '点击「单独生图」或「全部生图」后在此展示' : '请先上传最左侧产品主图' }}
-                  </p>
                 </div>
               </div>
             </div>
@@ -1378,3 +1859,20 @@ defineExpose({ loadFromGeneration });
     </Teleport>
   </div>
 </template>
+
+<style scoped>
+.ecom-fade-enter-active,
+.ecom-fade-leave-active {
+  transition: opacity 0.3s ease, transform 0.3s ease;
+}
+
+.ecom-fade-enter-from {
+  opacity: 0;
+  transform: scale(0.985);
+}
+
+.ecom-fade-leave-to {
+  opacity: 0;
+  transform: scale(1.015);
+}
+</style>

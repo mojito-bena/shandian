@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 import {
   AlertCircle,
   Check,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -31,6 +32,7 @@ const emit = defineEmits<{
   (e: 'useAsReference', item: GenerationItem): void;
   (e: 'favorite', item: GenerationItem): void;
   (e: 'retry', item: GenerationItem): void;
+  (e: 'regenerate', item: GenerationItem): void;
   (e: 'delete', item: GenerationItem): void;
   (e: 'usePreset', preset: PromptPreset): void;
   (e: 'viewAll'): void;
@@ -40,6 +42,8 @@ const emit = defineEmits<{
 const selectedId = ref<string>('');
 const copiedPrompt = ref(false);
 const copiedId = ref(false);
+const liveNowMs = ref<number>(Date.now());
+let elapsedTimer: number | null = null;
 
 // Interactive Zoom & Pan state
 const zoom = ref<number>(1);
@@ -135,12 +139,101 @@ function shortId(id: string) {
   return clean.slice(-8);
 }
 
+function parseSqliteUtcMs(raw?: string | null): number | null {
+  if (!raw) return null;
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw) ? raw.replace(' ', 'T') + 'Z' : raw;
+  const t = Date.parse(normalized);
+  return Number.isNaN(t) ? null : t;
+}
+
+function formatDurationMs(ms: number): string {
+  const safeMs = Math.max(0, ms);
+  const totalSec = safeMs / 1000;
+  if (totalSec < 60) {
+    return `${totalSec.toFixed(1)} 秒`;
+  }
+  const mins = Math.floor(totalSec / 60);
+  const remSec = Math.round(totalSec % 60);
+  return remSec > 0 ? `${mins} 分 ${remSec} 秒` : `${mins} 分`;
+}
+
+function formatGenerationDuration(item: GenerationItem): string {
+  if (item.status === 'queued' || item.status === 'running') {
+    const startMs = item.started_at_ms || parseSqliteUtcMs(item.created_at);
+    if (!startMs) return '计时中...';
+    return `已耗时 ${formatDurationMs(Math.max(0, liveNowMs.value - startMs))}`;
+  }
+  if (typeof item.duration_ms === 'number' && item.duration_ms >= 0) {
+    return `生成耗时 ${formatDurationMs(item.duration_ms)}`;
+  }
+  // Fallback for historical records created before duration_ms tracking
+  const startMs = item.started_at_ms || parseSqliteUtcMs(item.created_at);
+  const endMs = parseSqliteUtcMs(item.updated_at);
+  if (startMs && endMs && endMs >= startMs) {
+    return `生成耗时 ${formatDurationMs(endMs - startMs)}`;
+  }
+  return '';
+}
+
+watch(
+  () => selectedItem.value?.status,
+  (status) => {
+    const isRunning = status === 'queued' || status === 'running';
+    if (isRunning && elapsedTimer === null) {
+      liveNowMs.value = Date.now();
+      elapsedTimer = window.setInterval(() => {
+        liveNowMs.value = Date.now();
+      }, 200);
+    } else if (!isRunning && elapsedTimer !== null) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = null;
+    }
+  },
+  { immediate: true }
+);
+
+onUnmounted(() => {
+  if (elapsedTimer !== null) {
+    clearInterval(elapsedTimer);
+    elapsedTimer = null;
+  }
+});
+
 function resolutionBadge(item: GenerationItem) {
+  if (item.resolution) return item.resolution.toUpperCase();
   if (!item.width) return item.size || '1K';
   const maxDim = Math.max(item.width, item.height || item.width);
+  if (maxDim >= 4000) return '4K';
   if (maxDim >= 2000) return '2K';
   if (maxDim >= 1000) return '1K';
   return item.size;
+}
+
+function formatBadge(item: GenerationItem) {
+  if (item.output_format && item.output_format !== 'auto') {
+    return item.output_format.toUpperCase();
+  }
+  if (item.mime_type?.startsWith('image/')) {
+    return item.mime_type.replace('image/', '').replace('svg+xml', 'svg').toUpperCase();
+  }
+  return '';
+}
+
+function mediaSrc(item: GenerationItem) {
+  if (!item.output_url) return '';
+  const sep = item.output_url.includes('?') ? '&' : '?';
+  const ver = encodeURIComponent(item.updated_at || item.id);
+  return `${item.output_url}${sep}v=${ver}`;
+}
+
+function handleImgError(e: Event) {
+  const img = e.target as HTMLImageElement | null;
+  if (!img || img.dataset.retried === '1') return;
+  img.dataset.retried = '1';
+  const base = (img.getAttribute('src') || '').split('?')[0];
+  if (base) {
+    img.src = `${base}?r=${Date.now()}`;
+  }
 }
 
 function downloadItem(item: GenerationItem) {
@@ -233,7 +326,7 @@ async function copyShortId(item: GenerationItem) {
     <div v-else class="mx-auto flex w-full max-w-[1320px] flex-1 flex-col gap-4 min-h-0">
       <!-- TOP / CENTER: Large Main Showcase Card -->
       <div
-        class="flex flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-white/[0.09] dark:bg-[#111520] dark:shadow-none min-h-[380px]"
+        class="flex flex-1 min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-white/[0.09] dark:bg-[#111520] dark:shadow-none lg:min-h-[380px]"
       >
         <!-- Card Top Info Bar -->
         <div
@@ -259,6 +352,12 @@ async function copyShortId(item: GenerationItem) {
             <span class="rounded-md border border-slate-200/80 bg-slate-50 px-2 py-0.5 font-mono text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300">
               {{ resolutionBadge(selectedItem) }}
             </span>
+            <span
+              v-if="formatBadge(selectedItem)"
+              class="rounded-md border border-slate-200/80 bg-slate-50 px-2 py-0.5 font-mono text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300"
+            >
+              {{ formatBadge(selectedItem) }}
+            </span>
             <span class="rounded-md border border-slate-200/80 bg-slate-50 px-2 py-0.5 font-mono text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300">
               {{ selectedItem.aspect_ratio }}
             </span>
@@ -281,7 +380,7 @@ async function copyShortId(item: GenerationItem) {
           @pointermove="onStagePointerMove"
           @pointerup="onStagePointerUp"
           @pointercancel="onStagePointerUp"
-          class="relative flex flex-1 items-center justify-center overflow-hidden bg-slate-100/75 select-none dark:bg-[#090c13] min-h-[300px]"
+          class="relative flex flex-1 min-h-[300px] items-center justify-center overflow-hidden bg-slate-100/75 select-none dark:bg-[#090c13] lg:min-h-0"
           :class="selectedItem.status === 'succeeded' ? (isPanning ? 'cursor-grabbing' : 'cursor-grab') : ''"
         >
           <!-- Queued / Running State -->
@@ -309,31 +408,75 @@ async function copyShortId(item: GenerationItem) {
           <!-- Failed State -->
           <div
             v-else-if="selectedItem.status === 'failed'"
-            class="flex h-full w-full flex-col items-center justify-center p-8 text-center"
+            class="relative flex h-full w-full flex-col items-center justify-center p-8 text-center"
           >
+            <!-- Top-right floating Retry & Delete actions for failed image -->
+            <div
+              class="absolute right-3 top-3 z-10 flex items-center gap-0.5 rounded-xl border border-slate-200/90 bg-white/95 p-1 text-xs shadow-lg shadow-slate-900/8 backdrop-blur-md dark:border-white/[0.12] dark:bg-[#141926]/92 dark:shadow-black/40"
+            >
+              <button
+                type="button"
+                @click="emit('retry', selectedItem)"
+                class="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-indigo-600 transition hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-500/15"
+              >
+                <RefreshCw class="h-3.5 w-3.5" />
+                <span>重新生成</span>
+              </button>
+              <button
+                type="button"
+                @click="emit('delete', selectedItem)"
+                class="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-rose-600 transition hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/15"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+                <span>删除</span>
+              </button>
+            </div>
+
             <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400">
               <AlertCircle class="h-6 w-6" />
             </div>
-            <p class="text-sm font-semibold text-rose-600 dark:text-rose-300">生成失败</p>
-            <p class="mt-2 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-              {{ selectedItem.error_message || '未知错误' }}
+            <p class="text-sm font-bold text-rose-600 dark:text-rose-300">
+              生成图片失败请重试，积分已全部返还
             </p>
-            <button
-              type="button"
-              @click="emit('retry', selectedItem)"
-              class="mt-4 flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50 dark:border-white/[0.12] dark:bg-white/[0.06] dark:text-slate-200"
+            <span
+              v-if="selectedItem.credits_cost && selectedItem.credits_cost > 0"
+              class="mt-2 inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
             >
-              <RefreshCw class="h-3.5 w-3.5" />
-              <span>重新生成</span>
-            </button>
+              已自动返还 +{{ selectedItem.credits_cost }} 积分
+            </span>
+            <p
+              v-if="selectedItem.error_message"
+              class="mt-2 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-400"
+            >
+              原因：{{ selectedItem.error_message }}
+            </p>
+            <div class="mt-4 flex items-center gap-2">
+              <button
+                type="button"
+                @click="emit('retry', selectedItem)"
+                class="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50 dark:border-white/[0.12] dark:bg-white/[0.06] dark:text-slate-200"
+              >
+                <RefreshCw class="h-3.5 w-3.5" />
+                <span>重新生成</span>
+              </button>
+              <button
+                type="button"
+                @click="emit('delete', selectedItem)"
+                class="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-medium text-rose-600 shadow-xs hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+                <span>删除记录</span>
+              </button>
+            </div>
           </div>
 
           <!-- Succeeded Big Image Preview -->
           <template v-else>
             <img
-              :src="selectedItem.output_url"
+              :src="mediaSrc(selectedItem)"
               :alt="selectedItem.prompt"
               draggable="false"
+              @error="handleImgError"
               class="max-h-full max-w-full object-contain transition-transform duration-100 ease-out"
               :style="{
                 transform: `translate(${panX}px, ${panY}px) scale(${zoom})`
@@ -396,7 +539,8 @@ async function copyShortId(item: GenerationItem) {
               </button>
               <button
                 type="button"
-                @click="emit('retry', selectedItem)"
+                @click="emit('regenerate', selectedItem)"
+                title="保留原图，按相同参数重新生成一张新图"
                 class="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 hover:text-slate-950 dark:text-slate-200 dark:hover:bg-white/[0.08]"
               >
                 <RefreshCw class="h-3.5 w-3.5" />
@@ -452,14 +596,24 @@ async function copyShortId(item: GenerationItem) {
           </template>
         </div>
 
-        <!-- Card Bottom Prompt Bar -->
+        <!-- Card Bottom Prompt Bar + Bottom-Right Generation Timestamp -->
         <div
-          class="flex items-center gap-2 border-t border-slate-100 bg-white px-4 py-2.5 text-xs dark:border-white/[0.06] dark:bg-[#111520]"
+          class="flex items-center justify-between gap-4 border-t border-slate-100 bg-white px-4 py-2.5 text-xs dark:border-white/[0.06] dark:bg-[#111520]"
         >
-          <span class="shrink-0 font-medium text-slate-400 dark:text-slate-500">提示词：</span>
-          <p class="truncate text-slate-700 dark:text-slate-300" :title="selectedItem.prompt">
-            {{ selectedItem.prompt }}
-          </p>
+          <div class="flex min-w-0 flex-1 items-center gap-2">
+            <span class="shrink-0 font-medium text-slate-400 dark:text-slate-500">提示词：</span>
+            <p class="truncate text-slate-700 dark:text-slate-300" :title="selectedItem.prompt">
+              {{ selectedItem.prompt }}
+            </p>
+          </div>
+          <div
+            v-if="formatGenerationDuration(selectedItem)"
+            class="flex shrink-0 items-center gap-1.5 rounded-md bg-slate-50 px-2 py-0.5 font-mono text-[11px] text-slate-600 dark:bg-white/[0.05] dark:text-slate-300"
+            title="从发起生图到出图完成的总耗时"
+          >
+            <Clock class="h-3 w-3 shrink-0 text-amber-500" />
+            <span>{{ formatGenerationDuration(selectedItem) }}</span>
+          </div>
         </div>
       </div>
 
@@ -477,12 +631,14 @@ async function copyShortId(item: GenerationItem) {
         </div>
 
         <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
-          <button
+          <div
             v-for="item in recentItems"
             :key="item.id"
-            type="button"
+            role="button"
+            tabindex="0"
             @click="selectItem(item)"
-            class="group relative flex flex-col overflow-hidden rounded-xl border-2 text-left transition-all"
+            @keydown.enter.prevent="selectItem(item)"
+            class="group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border-2 text-left transition-all"
             :class="
               selectedItem?.id === item.id
                 ? 'border-indigo-500 bg-indigo-50/70 shadow-sm ring-1 ring-indigo-300/60 dark:border-indigo-400 dark:bg-indigo-500/15 dark:ring-indigo-400/30'
@@ -509,16 +665,41 @@ async function copyShortId(item: GenerationItem) {
 
               <img
                 v-else
-                :src="item.output_url"
+                :src="mediaSrc(item)"
                 :alt="item.prompt"
                 loading="lazy"
+                @error="handleImgError"
                 class="h-full w-full object-cover transition duration-300 group-hover:scale-105"
               />
 
-              <!-- Active Selected Checkmark Badge (matching screenshot) -->
+              <!-- Failed thumbnail top-right Retry & Delete buttons -->
+              <div
+                v-if="item.status === 'failed'"
+                class="absolute right-1 top-1 z-10 flex items-center gap-1"
+              >
+                <button
+                  type="button"
+                  title="重新生成"
+                  @click.stop="emit('retry', item)"
+                  class="flex h-5 w-5 items-center justify-center rounded-md bg-white/95 text-indigo-600 shadow-xs ring-1 ring-slate-200/80 transition hover:bg-indigo-500 hover:text-white dark:bg-[#141926]/95 dark:text-indigo-300 dark:ring-white/[0.15] dark:hover:bg-indigo-500 dark:hover:text-white"
+                >
+                  <RefreshCw class="h-2.5 w-2.5" />
+                </button>
+                <button
+                  type="button"
+                  title="删除"
+                  @click.stop="emit('delete', item)"
+                  class="flex h-5 w-5 items-center justify-center rounded-md bg-white/95 text-rose-600 shadow-xs ring-1 ring-slate-200/80 transition hover:bg-rose-500 hover:text-white dark:bg-[#141926]/95 dark:text-rose-400 dark:ring-white/[0.15] dark:hover:bg-rose-500 dark:hover:text-white"
+                >
+                  <Trash2 class="h-2.5 w-2.5" />
+                </button>
+              </div>
+
+              <!-- Active Selected Checkmark Badge (moves to top-left on failed cards so it never covers Retry/Delete) -->
               <span
                 v-if="selectedItem?.id === item.id"
-                class="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-indigo-500 text-white shadow-sm ring-2 ring-white dark:ring-[#111520]"
+                class="absolute top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-indigo-500 text-white shadow-sm ring-2 ring-white dark:ring-[#111520]"
+                :class="item.status === 'failed' ? 'left-1.5' : 'right-1.5'"
               >
                 <Check class="h-3 w-3 stroke-[3]" />
               </span>
@@ -538,7 +719,7 @@ async function copyShortId(item: GenerationItem) {
                 {{ item.prompt }}
               </p>
             </div>
-          </button>
+          </div>
         </div>
       </div>
     </div>

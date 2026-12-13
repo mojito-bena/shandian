@@ -418,10 +418,22 @@ async function removeModel(m: StudioModel) {
                     <div class="flex flex-wrap items-center gap-2">
                       <span class="text-sm font-semibold text-slate-900 dark:text-white">{{ p.name }}</span>
                       <span
-                        v-if="p.is_builtin"
+                        v-if="p.provider_type === 'mock'"
                         class="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300"
                       >
                         内置演示
+                      </span>
+                      <span
+                        v-else-if="p.provider_type === 'scapi-env' && p.has_api_key"
+                        class="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                      >
+                        环境变量已配置
+                      </span>
+                      <span
+                        v-else-if="p.provider_type === 'scapi-env'"
+                        class="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"
+                      >
+                        需配置 SCAPI_API_KEY
                       </span>
                       <span
                         v-else-if="p.has_api_key"
@@ -437,7 +449,16 @@ async function removeModel(m: StudioModel) {
                       </span>
                     </div>
                     <p class="mt-1 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">{{ p.base_url }}</p>
-                    <p v-if="!p.is_builtin" class="mt-0.5 text-[10px] text-slate-400 dark:text-slate-500">
+                    <p v-if="p.provider_type === 'scapi-env'" class="mt-0.5 text-[10px] text-slate-400 dark:text-slate-500">
+                      密钥仅由服务端环境变量 <code class="font-mono">SCAPI_API_KEY</code> 管理（不落库、不暴露前端）· 参考图公网地址：{{
+                        p.public_media_status?.configured
+                          ? p.public_media_status.mode === 's3-object-storage'
+                            ? '对象存储已就绪'
+                            : '签名临时公网链接已就绪'
+                          : '未配置 PUBLIC_BASE_URL / 对象存储（仅影响带参考图任务）'
+                      }}
+                    </p>
+                    <p v-else-if="!p.is_builtin" class="mt-0.5 text-[10px] text-slate-400 dark:text-slate-500">
                       API Key 状态：{{ p.has_api_key ? '已加密保存在服务端（不回显）' : '未配置' }}
                     </p>
                   </div>

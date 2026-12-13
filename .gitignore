@@ -4,6 +4,8 @@ server/data/
 server/storage/
 .env
 .env.*
+!.env.example
+!server/.env.example
 *.db
 *.db-wal
 *.db-shm

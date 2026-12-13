@@ -12,14 +12,34 @@
 
   html {
     background-color: #ffffff;
-    color: #0f172a;
+    color: #0b1120;
     color-scheme: light;
   }
 
-  html.dark {
-    background-color: #090b10;
-    color: #f1f5f9;
+  /* =========================================================
+     月影 (Moonshadow) — 高对比度深蓝夜色主题
+     Elevated midnight surfaces + bright legible slate/indigo text
+     ========================================================= */
+  html.dark,
+  html[data-theme="moonshadow"] {
+    background-color: #0c101a;
+    color: #f8fafc;
     color-scheme: dark;
+
+    /* High-contrast readable text tokens on dark midnight surfaces */
+    --color-slate-100: #f8fafc;
+    --color-slate-200: #eef2fa;
+    --color-slate-300: #dce5f4;
+    --color-slate-400: #bcc9de;
+    --color-slate-500: #9fb1cc;
+
+    /* Luminous indigo & cyan accents so active cards/tabs pop unmistakably */
+    --color-indigo-200: #eef2ff;
+    --color-indigo-300: #c7d2fe;
+    --color-indigo-400: #93a8ff;
+    --color-indigo-500: #6366f1;
+    --color-cyan-200: #cffafe;
+    --color-cyan-300: #67e8f9;
   }
 
   /* =========================================================
@@ -28,7 +48,7 @@
      ========================================================= */
   html[data-theme="lightning"] {
     background-color: #ffffff;
-    color: #1c1917;
+    color: #0f172a;
     color-scheme: light;
 
     /* Rich Deep Yellow / Golden Amber primary tokens */
@@ -37,9 +57,9 @@
     --color-indigo-200: #f8d463;
     --color-indigo-300: #ebb323;
     --color-indigo-400: #d99b06;
-    --color-indigo-500: #c48400;
-    --color-indigo-600: #a66c00;
-    --color-indigo-700: #855200;
+    --color-indigo-500: #bd7c00;
+    --color-indigo-600: #945900;
+    --color-indigo-700: #704100;
 
     --color-violet-500: #b45309;
 
@@ -50,13 +70,19 @@
     --color-cyan-400: #d97706;
     --color-cyan-500: #b45309;
     --color-cyan-600: #9a3412;
-    --color-cyan-700: #854d0e;
+    --color-cyan-700: #7c3f09;
 
-    /* Warm sunlit surfaces & rich golden borders on crisp white */
+    /* Warm sunlit surfaces + deepened crisp typography */
     --color-slate-50: #fffdf5;
     --color-slate-100: #fdf7dc;
-    --color-slate-200: #eedca0;
-    --color-slate-300: #dec36f;
+    --color-slate-200: #ead592;
+    --color-slate-300: #d9bb62;
+    --color-slate-400: #64748b;
+    --color-slate-500: #475569;
+    --color-slate-600: #2f3d52;
+    --color-slate-700: #1e293b;
+    --color-slate-800: #0f172a;
+    --color-slate-900: #070b14;
   }
 
   /* =========================================================
@@ -65,8 +91,16 @@
      ========================================================= */
   html[data-theme="daylight"] {
     background-color: #ffffff;
-    color: #0f172a;
+    color: #0b1120;
     color-scheme: light;
+
+    /* Deepened crisp neutral text tokens for effortless readability */
+    --color-slate-400: #64748b;
+    --color-slate-500: #475569;
+    --color-slate-600: #2f3d52;
+    --color-slate-700: #1e293b;
+    --color-slate-800: #0f172a;
+    --color-slate-900: #070b14;
 
     /* Fresh Green Gradient tokens replacing indigo/violet */
     --color-indigo-50: #ecfdf5;
@@ -75,8 +109,8 @@
     --color-indigo-300: #6ee7b7;
     --color-indigo-400: #34d399;
     --color-indigo-500: #10b981;
-    --color-indigo-600: #059669;
-    --color-indigo-700: #047857;
+    --color-indigo-600: #047857;
+    --color-indigo-700: #065f46;
 
     --color-violet-500: #16a34a;
 
@@ -104,8 +138,30 @@
 
 /* Signature deep-yellow accent strip on header in Electricity theme */
 html[data-theme="lightning"] header {
-  border-top: 3px solid #c48400;
-  background-color: rgba(255, 255, 255, 0.95);
+  border-top: 3px solid #bd7c00;
+  background-color: rgba(255, 255, 255, 0.96);
+}
+
+/* Enhanced Moonshadow surface borders & input legibility */
+html.dark header {
+  background-color: rgba(16, 22, 36, 0.94);
+  border-bottom-color: rgba(148, 163, 184, 0.16);
+}
+
+html.dark aside {
+  background-color: #111827;
+  border-color: rgba(148, 163, 184, 0.16);
+}
+
+html.dark input,
+html.dark textarea,
+html.dark select {
+  color: #f8fafc;
+}
+
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: #94a3b8;
 }
 
 /* Adaptive scrollbars */

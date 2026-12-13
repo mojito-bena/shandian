@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   BookmarkCheck,
   CheckCircle2,
+  Coins,
   Download,
   Eye,
   Image as ImageIcon,
@@ -22,6 +23,7 @@ import {
   X
 } from 'lucide-vue-next';
 import { api } from '../api/client';
+import { getModelUnitCredits } from '../utils/avatar';
 import type { CreateGenerationPayload, GenerationItem, StudioModel } from '../types';
 
 const MAX_PRODUCTS = 12;
@@ -117,6 +119,7 @@ const props = defineProps<{
   materialDefaultPrompt: string;
   initialMaterialDefaultPrompt: string;
   isAdmin?: boolean;
+  userCredits?: number;
 }>();
 
 const emit = defineEmits<{
@@ -130,6 +133,8 @@ const emit = defineEmits<{
 
 const selectedModelId = ref<string>('');
 const aspectRatio = ref<string>('1:1');
+const resolution = ref<string>('1K');
+const outputFormat = ref<string>('png');
 const products = ref<ProductSlot[]>([]);
 const materialRefUrl = ref<string>('');
 const promptText = ref<string>('');
@@ -166,6 +171,36 @@ const imageModels = computed(() =>
 
 const currentModel = computed(() =>
   imageModels.value.find((m) => m.id === selectedModelId.value)
+);
+
+const unitCredits = computed(() => getModelUnitCredits(currentModel.value, resolution.value));
+const totalBatchCredits = computed(() => unitCredits.value * products.value.length);
+
+const availableResolutions = computed(() => {
+  const list = currentModel.value?.capabilities?.resolutions;
+  return list && list.length > 0 ? list : ['1K'];
+});
+
+const availableFormats = computed(() => {
+  const list = (currentModel.value?.capabilities?.formats || []).filter((f) => f !== 'auto');
+  return list.length > 0 ? list : ['png'];
+});
+
+watch(
+  currentModel,
+  (model) => {
+    const cap = model?.capabilities;
+    if (!cap) return;
+    if (cap.resolutions?.length && !cap.resolutions.includes(resolution.value)) {
+      resolution.value = cap.defaultResolution || cap.resolutions[0] || '1K';
+    }
+    const cleanFormats = (cap.formats || []).filter((f) => f !== 'auto');
+    if (cleanFormats.length && !cleanFormats.includes(outputFormat.value)) {
+      const preferred = cap.defaultFormat && cap.defaultFormat !== 'auto' ? cap.defaultFormat : cleanFormats[0];
+      outputFormat.value = preferred || 'png';
+    }
+  },
+  { immediate: true }
 );
 
 const effectivePrompt = computed(
@@ -366,7 +401,12 @@ function runSingleReplace(slot: ProductSlot) {
     return;
   }
 
+  if (slot.submitting) return;
   slot.submitting = true;
+  const idemKey =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `mat-${crypto.randomUUID()}`
+      : `mat-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
   emit(
     'createJob',
     {
@@ -374,9 +414,12 @@ function runSingleReplace(slot: ProductSlot) {
       model_id: selectedModelId.value,
       prompt: effectivePrompt.value,
       aspect_ratio: aspectRatio.value,
+      resolution: resolution.value,
+      output_format: outputFormat.value,
       count: 1,
       main_image_url: slot.url,
-      reference_images: [materialRefUrl.value]
+      reference_images: [materialRefUrl.value],
+      idempotency_key: idemKey
     },
     (created) => {
       slot.lastJobId = created.id;
@@ -510,19 +553,86 @@ defineExpose({ loadFromGeneration });
             {{ r.label }}
           </button>
         </div>
+
+        <!-- Resolution & Format selectors -->
+        <div
+          v-if="availableResolutions.length > 1 || availableFormats.length > 1"
+          class="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1 dark:border-white/[0.09] dark:bg-[#141926]"
+        >
+          <div class="flex items-center gap-1">
+            <span class="text-[11px] text-slate-500 dark:text-slate-400">清晰度:</span>
+            <button
+              v-for="res in availableResolutions"
+              :key="res"
+              type="button"
+              @click="resolution = res"
+              class="rounded-md px-1.5 py-0.5 text-[11px] font-medium transition"
+              :class="
+                resolution === res
+                  ? 'bg-indigo-500 text-white'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-white/[0.06]'
+              "
+            >
+              {{ res }}
+            </button>
+          </div>
+          <div v-if="availableFormats.length > 1" class="flex items-center gap-1 border-l border-slate-200 pl-2 dark:border-white/[0.09]">
+            <span class="text-[11px] text-slate-500 dark:text-slate-400">格式:</span>
+            <select
+              v-model="outputFormat"
+              class="rounded-md bg-transparent text-[11px] font-medium text-slate-700 outline-none dark:bg-[#141926] dark:text-slate-200"
+            >
+              <option v-for="fmt in availableFormats" :key="fmt" :value="fmt">
+                {{ fmt === 'auto' ? '自动' : fmt.toUpperCase() }}
+              </option>
+            </select>
+          </div>
+        </div>
       </div>
 
-      <!-- Run All Button -->
-      <button
-        type="button"
-        :disabled="!canRunAll || submittingAll"
-        @click="runAllReplace"
-        class="flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-500 via-violet-500 to-cyan-500 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-indigo-500/20 transition hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
-      >
-        <Loader2 v-if="submittingAll" class="h-3.5 w-3.5 animate-spin" />
-        <Layers v-else class="h-3.5 w-3.5" />
-        <span>全部替换 ({{ products.length }} 张)</span>
-      </button>
+      <!-- Run All Button + Live Credit Cost Indicator -->
+      <div class="flex flex-wrap items-center gap-2.5">
+        <div
+          class="flex items-center gap-1.5 rounded-xl border border-amber-200/90 bg-amber-50/85 px-2.5 py-1.5 text-[11px] font-medium text-amber-900 dark:border-amber-400/25 dark:bg-amber-500/12 dark:text-amber-200"
+        >
+          <Coins class="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-300" />
+          <template v-if="products.length > 0">
+            <span>
+              预计共耗
+              <strong class="font-mono font-bold">{{ totalBatchCredits }}</strong> 积分
+            </span>
+          </template>
+          <template v-else>
+            <span>
+              单张消耗
+              <strong class="font-mono font-bold">
+                {{ unitCredits === 0 ? '免费' : `${unitCredits} 积分` }}
+              </strong>
+            </span>
+          </template>
+          <span v-if="props.isAdmin" class="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-semibold">
+            管理员免扣
+          </span>
+          <span v-else-if="props.userCredits !== undefined" class="font-mono text-[10px] opacity-80">
+            · 余额 {{ props.userCredits.toLocaleString() }}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          :disabled="!canRunAll || submittingAll"
+          @click="runAllReplace"
+          class="flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-500 via-violet-500 to-cyan-500 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-indigo-500/20 transition hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          <Loader2 v-if="submittingAll" class="h-3.5 w-3.5 animate-spin" />
+          <Layers v-else class="h-3.5 w-3.5" />
+          <span>
+            全部替换 ({{ products.length }} 张{{
+              products.length > 0 && totalBatchCredits > 0 ? ` · ${totalBatchCredits} 积分` : ''
+            }})
+          </span>
+        </button>
+      </div>
     </div>
 
     <!-- Missing API key warning -->
@@ -630,17 +740,17 @@ defineExpose({ loadFromGeneration });
                 </div>
               </div>
 
-              <div class="flex items-center justify-between px-2.5 py-2">
-                <span class="text-[11px] font-medium text-slate-700 dark:text-slate-300">产品 #{{ idx + 1 }}</span>
+              <div class="flex items-center justify-between gap-1.5 px-2.5 py-2">
+                <span class="truncate text-[11px] font-medium text-slate-700 dark:text-slate-300">产品 #{{ idx + 1 }}</span>
                 <button
                   type="button"
                   :disabled="!materialRefUrl || slot.submitting"
                   @click="runSingleReplace(slot)"
-                  class="flex items-center gap-1 rounded-lg bg-indigo-500 px-2 py-1 text-[10px] font-semibold text-white transition hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-45"
+                  class="flex shrink-0 items-center gap-1 rounded-lg bg-indigo-500 px-2 py-1 text-[10px] font-semibold text-white transition hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Loader2 v-if="slot.submitting" class="h-3 w-3 animate-spin" />
                   <Play v-else class="h-2.5 w-2.5 fill-current" />
-                  <span>单独替换</span>
+                  <span>{{ unitCredits === 0 ? '单独替换' : `替换 · ${unitCredits}积分` }}</span>
                 </button>
               </div>
             </div>
@@ -901,8 +1011,15 @@ defineExpose({ loadFromGeneration });
                 class="flex aspect-square flex-col items-center justify-center rounded-xl border border-rose-200 bg-rose-50/70 p-4 text-center dark:border-rose-500/30 dark:bg-rose-500/10"
               >
                 <AlertCircle class="mb-1.5 h-5 w-5 text-rose-500" />
-                <p class="line-clamp-3 text-[10px] text-rose-700 dark:text-rose-300">
-                  {{ getProductJob(slot)?.error_message || '替换失败' }}
+                <p class="text-[11px] font-semibold leading-snug text-rose-700 dark:text-rose-300">
+                  生成图片失败请重试，积分已全部返还
+                </p>
+                <p
+                  v-if="getProductJob(slot)?.error_message"
+                  class="mt-1 line-clamp-2 text-[10px] text-rose-600/80 dark:text-rose-300/80"
+                  :title="getProductJob(slot)?.error_message"
+                >
+                  {{ getProductJob(slot)?.error_message }}
                 </p>
                 <button
                   type="button"

@@ -236,16 +236,28 @@ export function decryptSecret(storedValue) {
   }
 }
 
+export function getSigningKey() {
+  return crypto.createHmac('sha256', getMasterKey()).update('lightning-space-signed-media-v1').digest();
+}
+
 /**
  * Scrub potential API keys / bearer tokens from error messages & logs.
  */
 export function sanitizeLogText(text) {
   if (!text) return '';
-  return String(text)
+  let out = String(text)
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]')
+    .replace(/(Authorization["']?\s*[:=]\s*["']?)[^"',\s}]+/gi, '$1[REDACTED]')
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, 'sk-[REDACTED]')
     .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, 'AIza[REDACTED]')
+    .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]')
     .replace(/(api[_-]?key["']?\s*[:=]\s*["']?)[^"',\s}]+/gi, '$1[REDACTED]');
+
+  const envScapiKey = String(process.env.SCAPI_API_KEY || '').trim();
+  if (envScapiKey && envScapiKey.length >= 6) {
+    out = out.split(envScapiKey).join('[REDACTED]');
+  }
+  return out;
 }
 
 export function getClientIp(req) {

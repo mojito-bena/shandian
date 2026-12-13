@@ -5,6 +5,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Check,
+  Coins,
   Copy,
   Cpu,
   Eye,
@@ -53,6 +54,7 @@ const emit = defineEmits<{
   (e: 'backToStudio'): void;
   (e: 'openApiSettings'): void;
   (e: 'refreshConfig'): void;
+  (e: 'refreshUser'): void;
   (e: 'siteConfigUpdated', cfg: SiteConfig): void;
   (e: 'preview', item: GenerationItem): void;
   (e: 'notify', payload: { type: 'success' | 'error' | 'info'; message: string }): void;
@@ -89,6 +91,17 @@ const resetTokenModal = reactive({
   copied: false
 });
 
+// Admin Credit Recharge / Deduction Modal
+const creditModal = reactive({
+  open: false,
+  submitting: false,
+  userId: '',
+  username: '',
+  currentCredits: 0,
+  amount: 500,
+  note: ''
+});
+
 // Global Generations state
 const adminGenerations = ref<GenerationItem[]>([]);
 const genStatusFilter = ref<'all' | 'failed' | 'running' | 'succeeded'>('all');
@@ -110,6 +123,7 @@ const siteForm = reactive<SiteConfig>({
   allow_registration: true,
   site_announcement: '',
   require_email_verification: false,
+  new_user_signup_credits: 0,
   smtp_configured: false
 });
 const savingSite = ref(false);
@@ -298,6 +312,43 @@ async function deleteUser(u: AdminUserRow) {
   }
 }
 
+function openCreditModal(u: AdminUserRow) {
+  creditModal.userId = u.id;
+  creditModal.username = u.username;
+  creditModal.currentCredits = Number(u.credits || 0);
+  creditModal.amount = 500;
+  creditModal.note = '';
+  creditModal.open = true;
+}
+
+async function submitCreditAdjust() {
+  const num = Math.round(Number(creditModal.amount));
+  if (!Number.isFinite(num) || num === 0) {
+    emit('notify', { type: 'error', message: '请输入非零整数积分值（正数为充值，负数为扣减）' });
+    return;
+  }
+  creditModal.submitting = true;
+  try {
+    const res = await api.adminAdjustUserCredits(creditModal.userId, {
+      amount: num,
+      note: creditModal.note.trim()
+    });
+    creditModal.open = false;
+    emit('notify', {
+      type: 'success',
+      message: `已为「${creditModal.username}」${num > 0 ? `充值 +${num}` : `扣减 ${num}`} 积分，当前余额 ${res.balance} 积分`
+    });
+    loadUsers();
+    if (creditModal.userId === props.currentUser.id) {
+      emit('refreshUser');
+    }
+  } catch (err: any) {
+    emit('notify', { type: 'error', message: err.message || '调整积分失败' });
+  } finally {
+    creditModal.submitting = false;
+  }
+}
+
 async function deleteAdminGen(g: GenerationItem) {
   if (!confirm('确定删除这条全站生成记录及其本地文件吗？')) return;
   try {
@@ -339,7 +390,8 @@ async function saveSiteConfig() {
       site_name: siteForm.site_name.trim(),
       allow_registration: siteForm.allow_registration,
       site_announcement: siteForm.site_announcement.trim(),
-      require_email_verification: siteForm.require_email_verification
+      require_email_verification: siteForm.require_email_verification,
+      new_user_signup_credits: Math.max(0, Math.round(Number(siteForm.new_user_signup_credits) || 0))
     });
     Object.assign(siteForm, updated);
     emit('siteConfigUpdated', updated);
@@ -587,6 +639,7 @@ onMounted(() => {
                 <th class="px-4 py-3 font-medium">用户信息</th>
                 <th class="px-4 py-3 font-medium">角色</th>
                 <th class="px-4 py-3 font-medium">状态</th>
+                <th class="px-4 py-3 font-medium">积分余额</th>
                 <th class="px-4 py-3 font-medium">作品数</th>
                 <th class="px-4 py-3 font-medium">注册时间 / 最近登录</th>
                 <th class="px-4 py-3 text-right font-medium">管理操作</th>
@@ -627,6 +680,12 @@ onMounted(() => {
                     {{ u.status === 'active' ? '正常启用' : '已禁用' }}
                   </span>
                 </td>
+                <td class="px-4 py-3">
+                  <span class="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">
+                    <Coins class="h-3 w-3" />
+                    {{ (u.credits ?? 0).toLocaleString() }}
+                  </span>
+                </td>
                 <td class="px-4 py-3 font-mono text-slate-600 dark:text-slate-300">{{ u.generation_count }}</td>
                 <td class="px-4 py-3 text-[11px] text-slate-500 dark:text-slate-400">
                   <div>注册：{{ u.created_at }}</div>
@@ -634,6 +693,14 @@ onMounted(() => {
                 </td>
                 <td class="px-4 py-3 text-right">
                   <div class="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      title="为用户充值或扣减积分"
+                      @click="openCreditModal(u)"
+                      class="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25"
+                    >
+                      <Coins class="inline h-3 w-3" /> 充积分
+                    </button>
                     <button
                       type="button"
                       title="签发一次性密码重置令牌"
@@ -1043,6 +1110,20 @@ onMounted(() => {
             />
           </div>
 
+          <div class="space-y-1.5">
+            <label class="text-xs font-medium text-slate-700 dark:text-slate-300">
+              新用户注册默认赠送积分（1 元 = 100 积分，设为 0 则不赠送）
+            </label>
+            <input
+              v-model.number="siteForm.new_user_signup_credits"
+              type="number"
+              min="0"
+              max="1000000"
+              step="10"
+              class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-indigo-400 focus:bg-white dark:border-white/[0.09] dark:bg-[#141926] dark:text-slate-100 dark:focus:bg-[#171d2d]"
+            />
+          </div>
+
           <label class="flex items-center justify-between rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-white/[0.07] dark:bg-white/[0.02]">
             <div>
               <div class="text-xs font-semibold text-slate-800 dark:text-slate-200">开放新用户自主注册</div>
@@ -1115,6 +1196,94 @@ onMounted(() => {
               <button type="submit" :disabled="creatingUser" class="flex items-center gap-1.5 rounded-xl bg-indigo-500 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-60">
                 <Loader2 v-if="creatingUser" class="h-3.5 w-3.5 animate-spin" />
                 <span>确认创建</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- Admin Credit Recharge / Deduction Modal -->
+    <Teleport to="body">
+      <div
+        v-if="creditModal.open"
+        @click.self="creditModal.open = false"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-md dark:bg-black/75"
+      >
+        <div class="w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.1] dark:bg-[#0f131d]">
+          <div class="flex items-center justify-between border-b border-slate-200 px-5 py-4 dark:border-white/[0.08]">
+            <div class="flex items-center gap-2">
+              <Coins class="h-4.5 w-4.5 text-amber-500" />
+              <h3 class="text-sm font-bold text-slate-900 dark:text-white">
+                调整积分 · {{ creditModal.username }}
+              </h3>
+            </div>
+            <button type="button" @click="creditModal.open = false" class="rounded-xl p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/[0.08]">
+              <X class="h-4 w-4" />
+            </button>
+          </div>
+          <form class="space-y-4 p-5" @submit.prevent="submitCreditAdjust">
+            <div class="flex items-center justify-between rounded-xl border border-amber-200/80 bg-amber-50/70 px-3.5 py-2.5 text-xs dark:border-amber-400/25 dark:bg-amber-500/10">
+              <span class="text-amber-900 dark:text-amber-200">当前积分余额</span>
+              <span class="font-mono text-base font-extrabold text-amber-800 dark:text-amber-300">
+                {{ creditModal.currentCredits.toLocaleString() }} 积分
+              </span>
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                调整积分（正数充值，负数扣减 · 1 元 = 100 积分）
+              </label>
+              <input
+                v-model.number="creditModal.amount"
+                type="number"
+                required
+                class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-sm font-bold text-slate-900 outline-none focus:border-amber-400 focus:bg-white dark:border-white/[0.1] dark:bg-[#141926] dark:text-white dark:focus:bg-[#171d2d]"
+              />
+              <div class="flex flex-wrap gap-1.5 pt-1">
+                <button
+                  v-for="preset in [100, 500, 1000, 5000, -100]"
+                  :key="preset"
+                  type="button"
+                  @click="creditModal.amount = preset"
+                  class="rounded-lg border px-2 py-1 font-mono text-[11px] font-semibold transition"
+                  :class="
+                    creditModal.amount === preset
+                      ? 'border-amber-500 bg-amber-500 text-slate-950'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-slate-200'
+                  "
+                >
+                  {{ preset > 0 ? `+${preset}` : preset }}
+                </button>
+              </div>
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="text-xs font-semibold text-slate-700 dark:text-slate-300">备注说明（选填）</label>
+              <input
+                v-model="creditModal.note"
+                type="text"
+                maxlength="200"
+                placeholder="例如：微信转账充值 10 元（1000 积分）"
+                class="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 outline-none focus:border-amber-400 focus:bg-white dark:border-white/[0.1] dark:bg-[#141926] dark:text-white dark:focus:bg-[#171d2d]"
+              />
+            </div>
+
+            <div class="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                @click="creditModal.open = false"
+                class="rounded-xl border border-slate-200 px-4 py-2 text-xs text-slate-600 dark:border-white/[0.1] dark:text-slate-300"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                :disabled="creditModal.submitting"
+                class="flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-60"
+              >
+                <Loader2 v-if="creditModal.submitting" class="h-3.5 w-3.5 animate-spin" />
+                <span>确认调整</span>
               </button>
             </div>
           </form>

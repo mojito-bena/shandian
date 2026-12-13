@@ -1,9 +1,33 @@
-export type CreationMode = 't2i' | 'i2i' | 'ecom' | 'material' | 't2v' | 'i2v';
+export type CreationMode = 't2i' | 'i2i' | 'ecom' | 'material' | 'suite' | 't2v' | 'i2v';
 export type MediaType = 'image' | 'video';
-export type AdapterType = 'mock' | 'openai-images' | 'openai-chat-image' | 'async-video';
+export type AdapterType = 'mock' | 'scapi' | 'openai-images' | 'openai-chat-image' | 'async-video';
 export type GenerationStatus = 'queued' | 'running' | 'succeeded' | 'failed';
 export type UserRole = 'user' | 'admin';
 export type UserStatus = 'active' | 'disabled';
+
+export interface ModelCapabilities {
+  aspectRatios: string[];
+  defaultAspectRatio: string;
+  resolutions: string[];
+  defaultResolution: string;
+  formats: string[];
+  defaultFormat: string;
+  formatLabels?: Record<string, string>;
+  qualities?: string[];
+  defaultQuality?: string;
+  maxReferences: number;
+  supportsReference: boolean;
+}
+
+export interface ModelPricing {
+  unit: string;
+  defaultCredits: number;
+  minCredits: number;
+  maxCredits: number;
+  byResolution: Record<string, number>;
+  exchangeRate: number;
+  note?: string;
+}
 
 export interface AuthUser {
   id: string;
@@ -14,6 +38,7 @@ export interface AuthUser {
   bio: string;
   role: UserRole;
   status: UserStatus;
+  credits: number;
   email_verified: boolean;
   last_login_at: string | null;
   created_at: string;
@@ -30,6 +55,7 @@ export interface SiteConfig {
   allow_registration: boolean;
   site_announcement: string;
   require_email_verification: boolean;
+  new_user_signup_credits?: number;
   smtp_configured: boolean;
 }
 
@@ -72,6 +98,7 @@ export interface Provider {
   provider_type: string;
   has_api_key: boolean;
   api_key_masked: string;
+  public_media_status?: { configured: boolean; mode: string };
   custom_headers: Record<string, string>;
   is_enabled: boolean;
   is_builtin: boolean;
@@ -98,6 +125,8 @@ export interface StudioModel {
   adapter_type: AdapterType;
   supports_reference: boolean;
   description: string;
+  capabilities?: ModelCapabilities;
+  pricing?: ModelPricing;
   config: Record<string, any>;
   is_enabled: boolean;
   sort_order: number;
@@ -123,6 +152,8 @@ export interface GenerationItem {
   prompt: string;
   negative_prompt: string;
   aspect_ratio: string;
+  resolution?: string;
+  output_format?: string;
   size: string;
   duration: number | null;
   seed: string;
@@ -137,8 +168,100 @@ export interface GenerationItem {
   height: number | null;
   error_message: string;
   is_favorite: boolean;
+  category_id?: string | null;
+  category_name?: string;
+  category_color?: string;
+  credits_cost?: number;
+  credits_refunded?: boolean;
+  started_at_ms?: number | null;
+  duration_ms?: number | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface DailyCreditUsage {
+  date: string;
+  label: string;
+  consumed: number;
+  refunded: number;
+  net_consumed: number;
+  generations: number;
+}
+
+export interface ModelUsageStat {
+  model_id: string;
+  model_name: string;
+  count: number;
+  succeeded_count: number;
+  failed_count: number;
+  net_credits: number;
+  avg_credits: number;
+  share_percent: number;
+  top_resolution: string;
+  last_used_at: string;
+}
+
+export interface CreditSummaryResponse {
+  balance: number;
+  is_admin_exempt: boolean;
+  exchange_rate: number;
+  days: number;
+  totals: {
+    total_consumed: number;
+    gross_consumed: number;
+    total_refunded: number;
+    total_recharged: number;
+    today_consumed: number;
+    month_consumed: number;
+    total_generations: number;
+    succeeded_generations: number;
+    failed_generations: number;
+  };
+  daily_usage: DailyCreditUsage[];
+  model_usage: ModelUsageStat[];
+  preferences: {
+    favorite_model: ModelUsageStat | null;
+    top_models: ModelUsageStat[];
+    favorite_mode: { mode: string; label: string; count: number; share_percent: number } | null;
+    mode_breakdown: { mode: string; label: string; count: number; share_percent: number }[];
+    favorite_resolution: string;
+    favorite_aspect_ratio: string;
+  };
+}
+
+export interface CreditTransaction {
+  id: string;
+  type: 'consume' | 'refund' | 'admin_grant' | 'admin_deduct' | 'signup_bonus';
+  amount: number;
+  balance_after: number;
+  model_id: string;
+  model_name: string;
+  resolution: string;
+  mode: string;
+  mode_label: string;
+  generation_id: string;
+  note: string;
+  created_at: string;
+}
+
+export interface CreditPricingModel {
+  id: string;
+  display_name: string;
+  media_type: MediaType;
+  description?: string;
+  is_demo?: boolean;
+  capabilities: ModelCapabilities;
+  pricing: ModelPricing;
+}
+
+export interface WorkCategory {
+  id: string;
+  name: string;
+  color: string;
+  sort_order: number;
+  item_count: number;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface PromptPreset {
@@ -154,12 +277,16 @@ export interface CreateGenerationPayload {
   prompt: string;
   negative_prompt?: string;
   aspect_ratio: string;
+  resolution?: string;
+  output_format?: string;
   duration?: number;
   count?: number;
   seed?: string;
   reference_image_url?: string;
   main_image_url?: string;
   reference_images?: string[];
+  extra_params?: Record<string, any>;
+  idempotency_key?: string;
 }
 
 export interface AppSettings {
@@ -176,4 +303,25 @@ export interface EcomStyle {
   prompt: string;
   is_default: boolean;
   sort_order: number;
+}
+
+export interface SuiteTemplateSlot {
+  name: string;
+  prompt: string;
+}
+
+export interface SuiteTemplate {
+  id: string;
+  user_id?: string | null;
+  name: string;
+  badge: string;
+  description: string;
+  slots: SuiteTemplateSlot[];
+  is_system: boolean;
+  is_owner: boolean;
+  can_edit: boolean;
+  can_delete: boolean;
+  sort_order: number;
+  created_at?: string;
+  updated_at?: string;
 }

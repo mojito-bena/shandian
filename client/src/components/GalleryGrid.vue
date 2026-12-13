@@ -1,25 +1,41 @@
 <script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import {
   AlertCircle,
+  Check,
   Copy,
   Download,
+  Edit3,
   Film,
+  Filter,
+  FolderPlus,
   Heart,
   Image as ImageIcon,
+  Layers,
   Loader2,
   Play,
+  Plus,
   RefreshCw,
   Sparkles,
+  Tag,
   Trash2,
-  Wand2
+  Wand2,
+  X
 } from 'lucide-vue-next';
-import type { GenerationItem, PromptPreset } from '../types';
+import type { GenerationItem, PromptPreset, WorkCategory } from '../types';
+
+export type ModeFilterKey = 'all' | 't2i,i2i' | 'ecom' | 'material' | 'suite' | 't2v,i2v';
 
 const props = defineProps<{
   items: GenerationItem[];
   presets: PromptPreset[];
   loading: boolean;
   fullWidth?: boolean;
+  showCategoryBar?: boolean;
+  isFavoritesView?: boolean;
+  categories?: WorkCategory[];
+  selectedModeFilter?: ModeFilterKey;
+  selectedCategoryId?: string;
 }>();
 
 const emit = defineEmits<{
@@ -30,7 +46,104 @@ const emit = defineEmits<{
   (e: 'retry', item: GenerationItem): void;
   (e: 'delete', item: GenerationItem): void;
   (e: 'usePreset', preset: PromptPreset): void;
+  (e: 'update:selectedModeFilter', val: ModeFilterKey): void;
+  (e: 'update:selectedCategoryId', val: string): void;
+  (e: 'createCategory', payload: { name: string; color: string }): void;
+  (e: 'updateCategory', payload: { id: string; name: string; color: string }): void;
+  (e: 'deleteCategory', category: WorkCategory): void;
+  (e: 'assignCategory', payload: { item: GenerationItem; categoryId: string | null }): void;
 }>();
+
+const modeFilters: { id: ModeFilterKey; label: string }[] = [
+  { id: 'all', label: '全部来源' },
+  { id: 't2i,i2i', label: '文生图 / 图生图' },
+  { id: 'ecom', label: '电商生图' },
+  { id: 'material', label: '材质替换' },
+  { id: 'suite', label: '一套主图' },
+  { id: 't2v,i2v', label: '视频创作' }
+];
+
+const colorOptions = [
+  { id: 'indigo', label: '靛蓝', dot: 'bg-indigo-500', badge: 'bg-indigo-500/90 text-white' },
+  { id: 'amber', label: '琥珀', dot: 'bg-amber-500', badge: 'bg-amber-500/90 text-white' },
+  { id: 'emerald', label: '翠绿', dot: 'bg-emerald-500', badge: 'bg-emerald-500/90 text-white' },
+  { id: 'rose', label: '玫瑰', dot: 'bg-rose-500', badge: 'bg-rose-500/90 text-white' },
+  { id: 'violet', label: '紫罗兰', dot: 'bg-violet-500', badge: 'bg-violet-500/90 text-white' },
+  { id: 'cyan', label: '青蓝', dot: 'bg-cyan-500', badge: 'bg-cyan-500/90 text-white' }
+];
+
+const categoryModalOpen = ref(false);
+const editingCategoryId = ref<string | null>(null);
+const categoryForm = reactive({
+  name: '',
+  color: 'indigo'
+});
+
+const openMenuItemId = ref<string | null>(null);
+
+const categoryList = computed(() => props.categories || []);
+const activeModeFilter = computed(() => props.selectedModeFilter || 'all');
+const activeCategoryId = computed(() => props.selectedCategoryId || 'all');
+
+function getColorMeta(color?: string) {
+  return colorOptions.find((c) => c.id === color) || colorOptions[0];
+}
+
+function openCreateCategoryModal() {
+  editingCategoryId.value = null;
+  categoryForm.name = '';
+  categoryForm.color = 'indigo';
+  categoryModalOpen.value = true;
+}
+
+function openEditCategoryModal(cat: WorkCategory) {
+  editingCategoryId.value = cat.id;
+  categoryForm.name = cat.name;
+  categoryForm.color = cat.color || 'indigo';
+  categoryModalOpen.value = true;
+}
+
+function submitCategoryForm() {
+  const cleanName = categoryForm.name.trim();
+  if (!cleanName) return;
+  if (editingCategoryId.value) {
+    emit('updateCategory', {
+      id: editingCategoryId.value,
+      name: cleanName,
+      color: categoryForm.color
+    });
+  } else {
+    emit('createCategory', {
+      name: cleanName,
+      color: categoryForm.color
+    });
+  }
+  categoryModalOpen.value = false;
+}
+
+function toggleAssignMenu(itemId: string) {
+  openMenuItemId.value = openMenuItemId.value === itemId ? null : itemId;
+}
+
+function chooseItemCategory(item: GenerationItem, categoryId: string | null) {
+  emit('assignCategory', { item, categoryId });
+  openMenuItemId.value = null;
+}
+
+function handleDocumentClick(e: MouseEvent) {
+  const target = e.target as HTMLElement | null;
+  if (openMenuItemId.value && !target?.closest('[data-category-popover]')) {
+    openMenuItemId.value = null;
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('click', handleDocumentClick);
+});
+
+onUnmounted(() => {
+  document.removeEventListener('click', handleDocumentClick);
+});
 
 function isNativeVideo(item: GenerationItem) {
   return (
@@ -62,15 +175,147 @@ function downloadItem(item: GenerationItem) {
 </script>
 
 <template>
-  <section class="flex-1 overflow-y-auto bg-white p-4 transition-colors duration-200 dark:bg-[#090b10] lg:p-6">
+  <section class="flex-1 overflow-y-auto bg-white p-4 transition-colors duration-200 dark:bg-[#0c101a] lg:p-6">
+    <!-- Top Function & Custom Category Filter Bar (shown in All Works) -->
+    <div
+      v-if="props.showCategoryBar"
+      class="mb-4 space-y-2.5 rounded-2xl border border-slate-200/90 bg-slate-50/75 p-3.5 dark:border-slate-700/70 dark:bg-[#111827]"
+    >
+      <!-- Row 1: Function Source Filter -->
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="mr-1 flex items-center gap-1 text-xs font-semibold text-slate-700 dark:text-slate-200">
+            <Filter class="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-300" />
+            <span>功能来源：</span>
+          </span>
+          <button
+            v-for="mf in modeFilters"
+            :key="mf.id"
+            type="button"
+            @click="emit('update:selectedModeFilter', mf.id)"
+            class="rounded-lg border px-2.5 py-1 text-xs font-medium transition"
+            :class="
+              activeModeFilter === mf.id
+                ? 'border-indigo-500 bg-indigo-500 text-white shadow-xs'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:text-indigo-700 dark:border-slate-700 dark:bg-[#161e30] dark:text-slate-200 dark:hover:border-indigo-400/70 dark:hover:text-white'
+            "
+          >
+            {{ mf.label }}
+          </button>
+        </div>
+
+        <span class="text-xs font-medium text-slate-500 dark:text-slate-300">
+          共 {{ props.items.length }} 个作品
+        </span>
+      </div>
+
+      <!-- Row 2: User Custom Categories -->
+      <div class="flex flex-wrap items-center gap-1.5 border-t border-slate-200/80 pt-2.5 dark:border-slate-700/70">
+        <span class="mr-1 flex items-center gap-1 text-xs font-semibold text-slate-700 dark:text-slate-200">
+          <Layers class="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-300" />
+          <span>自定义分类：</span>
+        </span>
+
+        <button
+          type="button"
+          @click="emit('update:selectedCategoryId', 'all')"
+          class="rounded-lg border px-2.5 py-1 text-xs font-medium transition"
+          :class="
+            activeCategoryId === 'all'
+              ? 'border-indigo-500 bg-indigo-50 text-indigo-700 ring-1 ring-indigo-300/60 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
+              : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 dark:border-slate-700 dark:bg-[#161e30] dark:text-slate-200 dark:hover:border-indigo-400/60'
+          "
+        >
+          全部分类
+        </button>
+
+        <button
+          type="button"
+          @click="emit('update:selectedCategoryId', 'uncategorized')"
+          class="rounded-lg border px-2.5 py-1 text-xs font-medium transition"
+          :class="
+            activeCategoryId === 'uncategorized'
+              ? 'border-indigo-500 bg-indigo-50 text-indigo-700 ring-1 ring-indigo-300/60 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
+              : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 dark:border-slate-700 dark:bg-[#161e30] dark:text-slate-200 dark:hover:border-indigo-400/60'
+          "
+        >
+          未分类
+        </button>
+
+        <div
+          v-for="cat in categoryList"
+          :key="cat.id"
+          class="group/cat inline-flex items-center rounded-lg border transition"
+          :class="
+            activeCategoryId === cat.id
+              ? 'border-indigo-500 bg-indigo-50 text-indigo-800 ring-1 ring-indigo-300/60 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
+              : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 dark:border-slate-700 dark:bg-[#161e30] dark:text-slate-200 dark:hover:border-indigo-400/60'
+          "
+        >
+          <button
+            type="button"
+            @click="emit('update:selectedCategoryId', cat.id)"
+            class="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium"
+          >
+            <span class="h-2 w-2 rounded-full" :class="getColorMeta(cat.color).dot" />
+            <span>{{ cat.name }}</span>
+            <span class="font-mono text-[10px] opacity-75">({{ cat.item_count }})</span>
+          </button>
+          <button
+            type="button"
+            title="重命名分类"
+            @click.stop="openEditCategoryModal(cat)"
+            class="px-1 py-1 text-slate-400 opacity-0 transition hover:text-indigo-600 group-hover/cat:opacity-100 dark:hover:text-white"
+          >
+            <Edit3 class="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            title="删除分类（不删除图片）"
+            @click.stop="emit('deleteCategory', cat)"
+            class="pr-1.5 py-1 text-slate-400 opacity-0 transition hover:text-rose-500 group-hover/cat:opacity-100 dark:hover:text-rose-400"
+          >
+            <X class="h-3 w-3" />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          @click="openCreateCategoryModal"
+          class="inline-flex items-center gap-1 rounded-lg border border-dashed border-indigo-400 bg-indigo-50/70 px-2.5 py-1 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-400/70 dark:bg-indigo-500/20 dark:text-indigo-200 dark:hover:bg-indigo-500/35"
+        >
+          <Plus class="h-3.5 w-3.5" />
+          <span>新建分类</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Favorites Header Bar (when in Favorites full-width view) -->
+    <div
+      v-else-if="props.isFavoritesView"
+      class="mb-4 flex items-center justify-between rounded-2xl border border-slate-200/90 bg-slate-50/75 px-4 py-3 dark:border-slate-700/70 dark:bg-[#111827]"
+    >
+      <div class="flex items-center gap-2">
+        <Heart class="h-4 w-4 fill-rose-500 text-rose-500" />
+        <h2 class="text-sm font-semibold text-slate-900 dark:text-white">我的收藏作品</h2>
+      </div>
+      <span class="text-xs font-medium text-slate-500 dark:text-slate-300">
+        共 {{ props.items.length }} 张收藏图片
+      </span>
+    </div>
+
     <!-- Loading skeleton -->
     <div
       v-if="props.loading && props.items.length === 0"
-      class="grid grid-cols-1 gap-4 sm:grid-cols-2"
-      :class="props.fullWidth ? 'lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5' : 'xl:grid-cols-3 2xl:grid-cols-4'"
+      class="grid"
+      :class="
+        props.fullWidth
+          ? 'grid-cols-2 gap-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8'
+          : 'grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
+      "
     >
       <div
-        v-for="n in 8"
+        v-for="n in props.fullWidth ? 16 : 8"
         :key="n"
         class="aspect-square rounded-2xl border border-slate-200/80 bg-slate-50 animate-shimmer dark:border-white/[0.06] dark:bg-white/[0.02]"
       />
@@ -79,19 +324,49 @@ function downloadItem(item: GenerationItem) {
     <!-- Empty State -->
     <div
       v-else-if="props.items.length === 0"
-      class="flex min-h-[68vh] flex-col items-center justify-center rounded-3xl border border-dashed border-slate-200 bg-slate-50/50 px-6 py-14 text-center dark:border-white/[0.09] dark:bg-white/[0.015]"
+      class="flex min-h-[62vh] flex-col items-center justify-center rounded-3xl border border-dashed border-slate-200 bg-slate-50/50 px-6 py-14 text-center dark:border-white/[0.1] dark:bg-white/[0.015]"
     >
       <div
         class="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-50 to-cyan-50 ring-1 ring-indigo-200/80 dark:from-indigo-500/20 dark:to-cyan-500/20 dark:ring-indigo-400/25"
       >
-        <Sparkles class="h-7 w-7 text-indigo-600 dark:text-indigo-300" />
+        <Heart v-if="props.isFavoritesView" class="h-7 w-7 text-rose-500" />
+        <Sparkles v-else class="h-7 w-7 text-indigo-600 dark:text-indigo-300" />
       </div>
-      <h2 class="text-lg font-semibold text-slate-900 dark:text-white">开始你的第一次 AI 视觉创作</h2>
-      <p class="mt-2 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-        在左侧输入画面提示词并点击生成即可开始。未填写中转站 API Key 时，默认内置的「本地演示引擎」也支持完整体验生图与异步视频流程。
+      <h2 class="text-lg font-semibold text-slate-900 dark:text-white">
+        {{
+          props.isFavoritesView
+            ? '暂无收藏的图片'
+            : props.showCategoryBar && (activeModeFilter !== 'all' || activeCategoryId !== 'all')
+              ? '当前筛选条件下暂无作品'
+              : '开始你的第一次 AI 视觉创作'
+        }}
+      </h2>
+      <p class="mt-2 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-300">
+        {{
+          props.isFavoritesView
+            ? '在「图片」或「全部作品」中点击作品上的爱心图标即可收藏到这里。'
+            : props.showCategoryBar && (activeModeFilter !== 'all' || activeCategoryId !== 'all')
+              ? '可以切换上方功能来源或自定义分类，或在作品卡片右下角点击分类图标将图片归入该分类。'
+              : '在「图片」、「电商生图」、「材质替换」或「一套主图」中生成作品后，所有成品都会自动汇总在这里。'
+        }}
       </p>
 
-      <div v-if="props.presets.length" class="mt-7 grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
+      <button
+        v-if="props.showCategoryBar && (activeModeFilter !== 'all' || activeCategoryId !== 'all')"
+        type="button"
+        @click="
+          emit('update:selectedModeFilter', 'all');
+          emit('update:selectedCategoryId', 'all');
+        "
+        class="mt-4 rounded-xl border border-indigo-400 bg-indigo-50 px-4 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-400/60 dark:bg-indigo-500/25 dark:text-white"
+      >
+        重置筛选，查看全部作品
+      </button>
+
+      <div
+        v-else-if="!props.isFavoritesView && !props.showCategoryBar && props.presets.length"
+        class="mt-7 grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2"
+      >
         <button
           v-for="preset in props.presets.slice(0, 4)"
           :key="preset.title"
@@ -124,55 +399,85 @@ function downloadItem(item: GenerationItem) {
     <!-- Masonry / Responsive Card Grid -->
     <div
       v-else
-      class="grid grid-cols-1 gap-4 sm:grid-cols-2"
-      :class="props.fullWidth ? 'lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5' : 'xl:grid-cols-3 2xl:grid-cols-4'"
+      class="grid"
+      :class="
+        props.fullWidth
+          ? 'grid-cols-2 gap-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8'
+          : 'grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
+      "
     >
       <article
         v-for="item in props.items"
         :key="item.id"
         @mouseenter="handleVideoHover($event, true)"
         @mouseleave="handleVideoHover($event, false)"
-        class="group relative flex flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs transition hover:border-indigo-300 hover:shadow-lg hover:shadow-slate-200/70 dark:border-white/[0.08] dark:bg-[#111520] dark:shadow-none dark:hover:border-indigo-400/35 dark:hover:shadow-xl dark:hover:shadow-black/40"
+        class="group relative flex flex-col rounded-2xl border border-slate-200/90 bg-white shadow-xs transition hover:border-indigo-300 hover:shadow-lg hover:shadow-slate-200/70 dark:border-white/[0.08] dark:bg-[#111827] dark:shadow-none dark:hover:border-indigo-400/45 dark:hover:shadow-xl dark:hover:shadow-black/40"
       >
         <!-- Media Preview Area -->
         <div
-          class="relative aspect-[4/3] w-full overflow-hidden bg-slate-100 dark:bg-[#0a0d14]"
-          :class="{ 'cursor-pointer': item.status === 'succeeded' }"
+          class="relative w-full overflow-hidden rounded-t-2xl bg-slate-100 dark:bg-[#0a0d14]"
+          :class="[
+            props.fullWidth ? 'aspect-square' : 'aspect-[4/3]',
+            { 'cursor-pointer': item.status === 'succeeded' }
+          ]"
           @click="item.status === 'succeeded' && emit('preview', item)"
         >
           <!-- Running / Queued State -->
           <div
             v-if="item.status === 'queued' || item.status === 'running'"
-            class="flex h-full w-full flex-col items-center justify-center p-5 text-center animate-shimmer"
+            class="flex h-full w-full flex-col items-center justify-center p-4 text-center animate-shimmer"
           >
-            <div class="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-indigo-100/80 ring-1 ring-indigo-300/60 dark:bg-indigo-500/15 dark:ring-indigo-400/30">
+            <div class="mb-2 flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-100/80 ring-1 ring-indigo-300/60 dark:bg-indigo-500/15 dark:ring-indigo-400/30">
               <Loader2 class="h-5 w-5 animate-spin text-indigo-600 dark:text-indigo-300" />
             </div>
-            <p class="text-xs font-medium text-slate-700 dark:text-slate-200">
+            <p class="text-[11px] font-medium text-slate-700 dark:text-slate-200">
               {{ item.remote_status || (item.status === 'queued' ? '任务排队中...' : '正在生成...') }}
             </p>
-            <div class="mt-3 h-1.5 w-44 overflow-hidden rounded-full bg-slate-200 dark:bg-white/[0.08]">
-              <div
-                class="h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400 transition-all duration-500"
-                :style="{ width: `${Math.max(8, item.progress || 10)}%` }"
-              />
-            </div>
-            <span class="mt-1.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">{{ item.progress }}%</span>
+            <span class="mt-1 font-mono text-[10px] text-slate-500 dark:text-slate-300">{{ item.progress }}%</span>
           </div>
 
           <!-- Failed State -->
           <div
             v-else-if="item.status === 'failed'"
-            class="flex h-full w-full flex-col items-center justify-center p-5 text-center"
+            class="relative flex h-full w-full flex-col items-center justify-center text-center"
+            :class="props.fullWidth ? 'p-3' : 'p-5'"
           >
-            <div class="mb-2.5 flex h-10 w-10 items-center justify-center rounded-xl bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400">
-              <AlertCircle class="h-5 w-5" />
+            <!-- Top-right quick Retry & Delete -->
+            <div class="absolute right-1.5 top-1.5 z-10 flex items-center gap-1">
+              <button
+                type="button"
+                title="重新生成"
+                @click.stop="emit('retry', item)"
+                class="flex h-6 w-6 items-center justify-center rounded-lg bg-white/95 text-indigo-600 shadow-xs ring-1 ring-slate-200/80 transition hover:bg-indigo-500 hover:text-white dark:bg-[#141926]/95 dark:text-indigo-300 dark:ring-white/[0.15] dark:hover:bg-indigo-500 dark:hover:text-white"
+              >
+                <RefreshCw class="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                title="删除"
+                @click.stop="emit('delete', item)"
+                class="flex h-6 w-6 items-center justify-center rounded-lg bg-white/95 text-rose-600 shadow-xs ring-1 ring-slate-200/80 transition hover:bg-rose-500 hover:text-white dark:bg-[#141926]/95 dark:text-rose-400 dark:ring-white/[0.15] dark:hover:bg-rose-500 dark:hover:text-white"
+              >
+                <Trash2 class="h-3 w-3" />
+              </button>
             </div>
-            <p class="text-xs font-semibold text-rose-600 dark:text-rose-300">生成失败</p>
-            <p class="mt-1.5 line-clamp-3 max-w-full text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-              {{ item.error_message || '未知错误' }}
+
+            <div class="mb-2 flex h-9 w-9 items-center justify-center rounded-xl bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400">
+              <AlertCircle class="h-4.5 w-4.5" />
+            </div>
+            <p class="text-[11px] font-semibold leading-snug text-rose-600 dark:text-rose-300">
+              生成图片失败请重试，积分已全部返还
+            </p>
+            <p
+              v-if="item.error_message"
+              class="mt-1 max-w-full text-[10px] leading-relaxed text-slate-500 dark:text-slate-300"
+              :class="props.fullWidth ? 'line-clamp-2' : 'line-clamp-3'"
+              :title="item.error_message"
+            >
+              {{ item.error_message }}
             </p>
             <button
+              v-if="!props.fullWidth"
               type="button"
               @click.stop="emit('retry', item)"
               class="mt-3 flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-xs hover:bg-slate-50 dark:border-white/[0.12] dark:bg-white/[0.05] dark:text-slate-200 dark:hover:bg-white/[0.1]"
@@ -194,52 +499,59 @@ function downloadItem(item: GenerationItem) {
             />
             <img
               v-else
-              :src="item.output_url"
+              :src="`${item.output_url}${item.output_url.includes('?') ? '&' : '?'}v=${encodeURIComponent(item.updated_at || item.id)}`"
               :alt="item.prompt"
               loading="lazy"
               class="h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]"
             />
 
             <!-- Top Badges -->
-            <div class="pointer-events-none absolute left-2.5 top-2.5 flex items-center gap-1.5">
+            <div class="pointer-events-none absolute left-2 top-2 flex flex-wrap items-center gap-1">
               <span
                 class="flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-medium text-slate-100 backdrop-blur"
               >
-                <Film v-if="item.media_type === 'video'" class="h-3 w-3 text-cyan-300" />
-                <ImageIcon v-else class="h-3 w-3 text-indigo-300" />
-                <span>{{ item.media_type === 'video' ? `视频 ${item.duration || 5}s` : item.aspect_ratio }}</span>
+                <Film v-if="item.media_type === 'video'" class="h-2.5 w-2.5 text-cyan-300" />
+                <ImageIcon v-else class="h-2.5 w-2.5 text-indigo-300" />
+                <span>{{ item.media_type === 'video' ? `${item.duration || 5}s` : item.aspect_ratio }}</span>
               </span>
               <span
                 v-if="item.mode === 'ecom'"
-                class="rounded-full bg-indigo-500/85 px-2 py-0.5 text-[10px] font-medium text-white backdrop-blur"
+                class="rounded-full bg-indigo-500/90 px-1.5 py-0.5 text-[9px] font-medium text-white backdrop-blur"
               >
-                电商主图{{ item.reference_images?.length ? ` · ${item.reference_images.length}参考` : '' }}
+                电商
               </span>
               <span
                 v-else-if="item.mode === 'material'"
-                class="rounded-full bg-violet-500/85 px-2 py-0.5 text-[10px] font-medium text-white backdrop-blur"
+                class="rounded-full bg-violet-500/90 px-1.5 py-0.5 text-[9px] font-medium text-white backdrop-blur"
               >
-                材质替换
+                材质
               </span>
               <span
-                v-if="item.media_type === 'video' && !isNativeVideo(item)"
-                class="rounded-full bg-violet-500/85 px-2 py-0.5 text-[10px] font-medium text-white backdrop-blur"
+                v-else-if="item.mode === 'suite'"
+                class="rounded-full bg-amber-500/95 px-1.5 py-0.5 text-[9px] font-medium text-white backdrop-blur"
               >
-                演示动态
+                套图
+              </span>
+              <span
+                v-if="item.category_name"
+                class="rounded-full px-1.5 py-0.5 text-[9px] font-medium backdrop-blur"
+                :class="getColorMeta(item.category_color).badge"
+              >
+                {{ item.category_name }}
               </span>
             </div>
 
             <!-- Play badge for videos -->
             <div
               v-if="item.media_type === 'video'"
-              class="pointer-events-none absolute bottom-2.5 right-2.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur transition group-hover:scale-110"
+              class="pointer-events-none absolute bottom-2 right-2 flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur transition group-hover:scale-110"
             >
-              <Play class="h-3.5 w-3.5 translate-x-[1px] fill-current" />
+              <Play class="h-3 w-3 translate-x-[1px] fill-current" />
             </div>
 
             <!-- Hover quick actions -->
             <div
-              class="absolute right-2.5 top-2.5 flex items-center gap-1 opacity-0 transition group-hover:opacity-100"
+              class="absolute right-2 top-2 flex items-center gap-1 opacity-0 transition group-hover:opacity-100"
             >
               <button
                 type="button"
@@ -263,49 +575,200 @@ function downloadItem(item: GenerationItem) {
         </div>
 
         <!-- Card Footer Metadata & Actions -->
-        <div class="flex flex-1 flex-col justify-between gap-2.5 p-3">
+        <div
+          class="flex flex-1 flex-col justify-between"
+          :class="props.fullWidth ? 'gap-1.5 p-2' : 'gap-2.5 p-3'"
+        >
           <div>
-            <p class="line-clamp-2 text-xs leading-relaxed text-slate-800 dark:text-slate-200" :title="item.prompt">
+            <p
+              class="text-slate-800 dark:text-slate-100"
+              :class="props.fullWidth ? 'truncate text-[11px] font-medium' : 'line-clamp-2 text-xs leading-relaxed'"
+              :title="item.prompt"
+            >
               {{ item.prompt }}
             </p>
-            <div class="mt-1.5 flex items-center justify-between text-[10px] text-slate-500">
-              <span class="truncate max-w-[65%]">{{ item.model_name }}</span>
-              <span>{{ item.aspect_ratio }}</span>
+            <div class="mt-1 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-300">
+              <span class="truncate max-w-[68%]">{{ item.model_name }}</span>
+              <span class="shrink-0">{{ item.aspect_ratio }}</span>
             </div>
           </div>
 
-          <div class="flex items-center justify-between border-t border-slate-100 pt-2 dark:border-white/[0.06]">
-            <div class="flex items-center gap-1">
+          <div
+            class="flex items-center justify-between border-t border-slate-100 dark:border-white/[0.08]"
+            :class="props.fullWidth ? 'pt-1.5' : 'pt-2'"
+          >
+            <div class="flex items-center gap-0.5">
               <button
                 type="button"
+                title="做同款"
                 @click="emit('reuse', item)"
-                class="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/[0.06] dark:hover:text-white"
+                class="flex items-center gap-1 rounded-lg text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-white/[0.08] dark:hover:text-white"
+                :class="props.fullWidth ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'"
               >
                 <Copy class="h-3 w-3" />
                 <span>做同款</span>
               </button>
               <button
-                v-if="item.status === 'succeeded' && item.media_type === 'image'"
+                v-if="item.status === 'succeeded' && item.media_type === 'image' && !props.showCategoryBar"
                 type="button"
+                title="转视频"
                 @click="emit('toVideo', item)"
-                class="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-cyan-700 transition hover:bg-cyan-50 dark:text-cyan-300 dark:hover:bg-cyan-500/15"
+                class="flex items-center gap-1 rounded-lg text-cyan-700 transition hover:bg-cyan-50 dark:text-cyan-300 dark:hover:bg-cyan-500/15"
+                :class="props.fullWidth ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'"
               >
                 <Wand2 class="h-3 w-3" />
-                <span>转视频</span>
+                <span v-if="!props.fullWidth">转视频</span>
               </button>
             </div>
 
-            <button
-              type="button"
-              title="删除记录"
-              @click="emit('delete', item)"
-              class="rounded-lg p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-500 dark:text-slate-500 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
-            >
-              <Trash2 class="h-3.5 w-3.5" />
-            </button>
+            <div class="flex items-center gap-0.5">
+              <!-- Quick Assign Category Popover (in All Works) -->
+              <div v-if="props.showCategoryBar" class="relative" data-category-popover>
+                <button
+                  type="button"
+                  :title="item.category_name ? `分类：${item.category_name}` : '设置分类'"
+                  @click.stop="toggleAssignMenu(item.id)"
+                  class="rounded-lg p-1 transition hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-indigo-500/20 dark:hover:text-indigo-200"
+                  :class="item.category_id ? 'text-indigo-600 dark:text-indigo-300' : 'text-slate-400 dark:text-slate-300'"
+                >
+                  <Tag class="h-3.5 w-3.5" />
+                </button>
+
+                <div
+                  v-if="openMenuItemId === item.id"
+                  class="absolute bottom-full right-0 z-30 mb-1.5 w-40 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-[#161e30]"
+                >
+                  <div class="px-2 py-1 text-[10px] font-semibold text-slate-500 dark:text-slate-300">
+                    移至分类
+                  </div>
+                  <button
+                    type="button"
+                    @click.stop="chooseItemCategory(item, null)"
+                    class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] transition hover:bg-slate-100 dark:hover:bg-white/[0.08]"
+                    :class="!item.category_id ? 'font-semibold text-indigo-600 dark:text-indigo-300' : 'text-slate-700 dark:text-slate-200'"
+                  >
+                    <span>未分类</span>
+                    <Check v-if="!item.category_id" class="h-3 w-3" />
+                  </button>
+                  <button
+                    v-for="cat in categoryList"
+                    :key="cat.id"
+                    type="button"
+                    @click.stop="chooseItemCategory(item, cat.id)"
+                    class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] transition hover:bg-slate-100 dark:hover:bg-white/[0.08]"
+                    :class="item.category_id === cat.id ? 'font-semibold text-indigo-600 dark:text-indigo-300' : 'text-slate-700 dark:text-slate-200'"
+                  >
+                    <span class="flex items-center gap-1.5 truncate">
+                      <span class="h-2 w-2 shrink-0 rounded-full" :class="getColorMeta(cat.color).dot" />
+                      <span class="truncate">{{ cat.name }}</span>
+                    </span>
+                    <Check v-if="item.category_id === cat.id" class="h-3 w-3 shrink-0" />
+                  </button>
+                  <div class="mt-1 border-t border-slate-100 pt-1 dark:border-slate-700/80">
+                    <button
+                      type="button"
+                      @click.stop="
+                        openMenuItemId = null;
+                        openCreateCategoryModal();
+                      "
+                      class="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-500/20"
+                    >
+                      <FolderPlus class="h-3 w-3" />
+                      <span>新建分类</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                title="删除记录"
+                @click="emit('delete', item)"
+                class="rounded-lg p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-500 dark:text-slate-300 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+              >
+                <Trash2 class="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       </article>
     </div>
+
+    <!-- Create / Edit Custom Category Modal -->
+    <Teleport to="body">
+      <div
+        v-if="categoryModalOpen"
+        @click.self="categoryModalOpen = false"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-sm dark:bg-black/75"
+      >
+        <div
+          class="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-[#111827]"
+        >
+          <div class="mb-4 flex items-center justify-between">
+            <h3 class="text-sm font-semibold text-slate-900 dark:text-white">
+              {{ editingCategoryId ? '编辑作品分类' : '新建作品分类' }}
+            </h3>
+            <button
+              type="button"
+              @click="categoryModalOpen = false"
+              class="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-white/[0.08] dark:hover:text-white"
+            >
+              <X class="h-4 w-4" />
+            </button>
+          </div>
+
+          <form class="space-y-4" @submit.prevent="submitCategoryForm">
+            <div class="space-y-1.5">
+              <label class="text-xs font-semibold text-slate-700 dark:text-slate-200">分类名称</label>
+              <input
+                v-model="categoryForm.name"
+                type="text"
+                maxlength="24"
+                required
+                placeholder="例如：亚马逊主图、家具材质、待审核..."
+                class="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-indigo-500 focus:bg-white dark:border-slate-600 dark:bg-[#161e30] dark:text-white dark:focus:border-indigo-400 dark:focus:bg-[#171d2d]"
+              />
+            </div>
+
+            <div class="space-y-1.5">
+              <label class="text-xs font-semibold text-slate-700 dark:text-slate-200">标签颜色</label>
+              <div class="flex flex-wrap gap-2">
+                <button
+                  v-for="c in colorOptions"
+                  :key="c.id"
+                  type="button"
+                  @click="categoryForm.color = c.id"
+                  class="flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition"
+                  :class="
+                    categoryForm.color === c.id
+                      ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 dark:border-slate-700 dark:bg-[#161e30] dark:text-slate-200'
+                  "
+                >
+                  <span class="h-2.5 w-2.5 rounded-full" :class="c.dot" />
+                  <span>{{ c.label }}</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                @click="categoryModalOpen = false"
+                class="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-white/[0.06]"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                class="rounded-xl bg-indigo-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-400"
+              >
+                {{ editingCategoryId ? '保存修改' : '创建分类' }}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </Teleport>
   </section>
 </template>

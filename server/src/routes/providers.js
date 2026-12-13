@@ -5,6 +5,8 @@ import { requireAdmin, requireAuth } from '../middleware/auth.js';
 import { decryptSecret, encryptSecret, sanitizeLogText } from '../utils/security.js';
 import { writeAuditLog } from '../utils/audit.js';
 import { joinUrl } from '../utils/media.js';
+import { isScapiConfigured, testScapiConnection } from '../adapters/scapiAdapter.js';
+import { getPublicMediaStatus } from '../utils/publicMedia.js';
 
 const router = Router();
 
@@ -12,7 +14,17 @@ const router = Router();
 router.use(requireAuth, requireAdmin);
 
 function serializeProvider(row) {
-  const hasKey = Boolean(row.api_key);
+  const isScapiEnv = row.provider_type === 'scapi-env';
+  const hasKey = isScapiEnv ? isScapiConfigured() : Boolean(row.api_key);
+  let apiKeyMasked = '未配置';
+  if (row.provider_type === 'mock') {
+    apiKeyMasked = '本地演示';
+  } else if (isScapiEnv) {
+    apiKeyMasked = hasKey ? '环境变量 SCAPI_API_KEY 已配置' : '未配置环境变量 SCAPI_API_KEY';
+  } else if (hasKey) {
+    apiKeyMasked = '已配置';
+  }
+
   return {
     id: row.id,
     name: row.name,
@@ -20,7 +32,8 @@ function serializeProvider(row) {
     provider_type: row.provider_type,
     has_api_key: hasKey,
     // Never echo full or partial API key back to browser — status only
-    api_key_masked: row.is_builtin ? '本地演示' : hasKey ? '已配置' : '未配置',
+    api_key_masked: apiKeyMasked,
+    public_media_status: isScapiEnv ? getPublicMediaStatus() : undefined,
     custom_headers: safeJsonParse(row.custom_headers, {}),
     is_enabled: Boolean(row.is_enabled),
     is_builtin: Boolean(row.is_builtin),
@@ -87,7 +100,10 @@ router.put('/:id', (req, res) => {
 
   let nextApiKey = existing.api_key;
   let keyChanged = false;
-  if (clear_api_key) {
+  if (existing.provider_type === 'scapi-env') {
+    // SCAPI API key is strictly managed via server environment variable SCAPI_API_KEY
+    nextApiKey = '';
+  } else if (clear_api_key) {
     nextApiKey = '';
     keyChanged = true;
   } else if (typeof api_key === 'string' && api_key.trim() !== '') {
@@ -137,7 +153,7 @@ router.delete('/:id', (req, res) => {
     return res.status(404).json({ error: '中转站渠道不存在' });
   }
   if (existing.is_builtin) {
-    return res.status(400).json({ error: '内置本地演示引擎不可删除' });
+    return res.status(400).json({ error: '内置系统渠道不可删除' });
   }
   db.prepare('DELETE FROM providers WHERE id = ?').run(req.params.id);
   writeAuditLog({
@@ -163,6 +179,19 @@ router.post('/:id/test', async (req, res) => {
       message: '本地演示引擎运行正常',
       remote_models: ['demo-image-v1', 'demo-video-v1']
     });
+  }
+  if (provider.provider_type === 'scapi-env') {
+    const result = await testScapiConnection(provider);
+    writeAuditLog({
+      level: result.ok ? 'info' : 'warn',
+      category: 'provider',
+      action: result.ok ? 'scapi_test_succeeded' : 'scapi_test_failed',
+      req,
+      targetType: 'provider',
+      targetId: provider.id,
+      details: { latency_ms: result.latency_ms || 0, ok: result.ok, error: result.error || '' }
+    });
+    return res.status(result.ok ? 200 : 502).json(result);
   }
 
   const plainApiKey = decryptSecret(provider.api_key);

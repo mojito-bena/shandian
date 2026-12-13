@@ -7,14 +7,20 @@ import type {
   AuthUser,
   BootstrapState,
   CreateGenerationPayload,
+  CreditPricingModel,
+  CreditSummaryResponse,
+  CreditTransaction,
   EcomStyle,
   GenerationItem,
   PromptPreset,
   Provider,
   SiteConfig,
   StudioModel,
+  SuiteTemplate,
+  SuiteTemplateSlot,
   UserRole,
-  UserStatus
+  UserStatus,
+  WorkCategory
 } from '../types';
 
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
@@ -70,11 +76,33 @@ export const api = {
     }),
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
   getMe: () => request<{ user: AuthUser }>('/api/auth/me'),
-  updateProfile: (payload: { display_name?: string; email?: string; bio?: string }) =>
+  updateProfile: (payload: { display_name?: string; email?: string; bio?: string; avatar_url?: string }) =>
     request<{ user: AuthUser }>('/api/auth/profile', {
       method: 'PUT',
       body: JSON.stringify(payload)
     }),
+  uploadAvatar: async (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<{ user: AuthUser }>('/api/auth/avatar', {
+      method: 'POST',
+      body: form
+    });
+  },
+  getCreditSummary: (days: 7 | 14 | 30 = 14) =>
+    request<CreditSummaryResponse>(`/api/credits/summary?days=${days}`),
+  getCreditTransactions: (params?: { type?: 'all' | 'consume' | 'refund' | 'grant'; limit?: number; offset?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.type && params.type !== 'all') q.set('type', params.type);
+    if (params?.limit) q.set('limit', String(params.limit));
+    if (params?.offset) q.set('offset', String(params.offset));
+    const qs = q.toString();
+    return request<{ total: number; limit: number; offset: number; transactions: CreditTransaction[] }>(
+      `/api/credits/transactions${qs ? `?${qs}` : ''}`
+    );
+  },
+  getCreditPricing: () =>
+    request<{ exchange_rate: number; models: CreditPricingModel[] }>('/api/credits/pricing'),
   changePassword: (payload: {
     current_password: string;
     new_password: string;
@@ -136,6 +164,11 @@ export const api = {
       `/api/admin/users/${id}/reset-token`,
       { method: 'POST' }
     ),
+  adminAdjustUserCredits: (id: string, payload: { amount: number; note?: string }) =>
+    request<{ user: AuthUser; balance: number; transaction_id: string }>(`/api/admin/users/${id}/credits`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
   adminDeleteUser: (id: string) =>
     request<{ ok: boolean }>(`/api/admin/users/${id}`, { method: 'DELETE' }),
   adminGetGenerations: (params?: {
@@ -232,25 +265,62 @@ export const api = {
     request<{ ok: boolean }>(`/api/models/${id}`, { method: 'DELETE' }),
 
   // Generations (scoped per-user on backend)
-  getGenerations: (params?: { media_type?: string; favorite?: boolean; search?: string }) => {
+  getGenerations: (params?: {
+    media_type?: string;
+    modes?: string;
+    category_id?: string;
+    favorite?: boolean;
+    search?: string;
+  }) => {
     const q = new URLSearchParams();
     if (params?.media_type && params.media_type !== 'all') q.set('media_type', params.media_type);
+    if (params?.modes && params.modes !== 'all') q.set('modes', params.modes);
+    if (params?.category_id && params.category_id !== 'all') q.set('category_id', params.category_id);
     if (params?.favorite) q.set('favorite', 'true');
     if (params?.search) q.set('search', params.search);
     const qs = q.toString();
     return request<{ generations: GenerationItem[] }>(`/api/generations${qs ? `?${qs}` : ''}`);
   },
   createGeneration: (payload: CreateGenerationPayload) =>
-    request<{ generations: GenerationItem[] }>('/api/generations', {
+    request<{
+      generations: GenerationItem[];
+      deduplicated?: boolean;
+      credits_charged?: number;
+      user_credits?: number;
+    }>('/api/generations', {
       method: 'POST',
       body: JSON.stringify(payload)
     }),
   retryGeneration: (id: string) =>
-    request<{ generation: GenerationItem }>(`/api/generations/${id}/retry`, { method: 'POST' }),
+    request<{
+      generation: GenerationItem;
+      credits_charged?: number;
+      user_credits?: number;
+    }>(`/api/generations/${id}/retry`, { method: 'POST' }),
   toggleFavorite: (id: string) =>
     request<{ generation: GenerationItem }>(`/api/generations/${id}/favorite`, { method: 'PATCH' }),
+  setGenerationCategory: (id: string, category_id: string | null) =>
+    request<{ generation: GenerationItem }>(`/api/generations/${id}/category`, {
+      method: 'PATCH',
+      body: JSON.stringify({ category_id })
+    }),
   deleteGeneration: (id: string) =>
     request<{ ok: boolean }>(`/api/generations/${id}`, { method: 'DELETE' }),
+
+  // Custom Work Categories (per-user CRUD)
+  getCategories: () => request<{ categories: WorkCategory[] }>('/api/categories'),
+  createCategory: (payload: { name: string; color?: string }) =>
+    request<{ category: WorkCategory }>('/api/categories', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  updateCategory: (id: string, payload: { name?: string; color?: string }) =>
+    request<{ category: WorkCategory }>(`/api/categories/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+  deleteCategory: (id: string) =>
+    request<{ ok: boolean }>(`/api/categories/${id}`, { method: 'DELETE' }),
 
   // Uploads
   uploadReferenceImage: async (file: File) => {
@@ -301,6 +371,34 @@ export const api = {
     }),
   deleteStyle: (id: string) =>
     request<{ ok: boolean }>(`/api/styles/${id}`, { method: 'DELETE' }),
+
+  // Main Image Suite 8-slot templates CRUD
+  getSuiteTemplates: () => request<{ templates: SuiteTemplate[] }>('/api/suite-templates'),
+  createSuiteTemplate: (payload: {
+    name: string;
+    badge?: string;
+    description?: string;
+    slots: SuiteTemplateSlot[];
+  }) =>
+    request<{ template: SuiteTemplate }>('/api/suite-templates', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  updateSuiteTemplate: (
+    id: string,
+    payload: {
+      name?: string;
+      badge?: string;
+      description?: string;
+      slots?: SuiteTemplateSlot[];
+    }
+  ) =>
+    request<{ template: SuiteTemplate }>(`/api/suite-templates/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+  deleteSuiteTemplate: (id: string) =>
+    request<{ ok: boolean }>(`/api/suite-templates/${id}`, { method: 'DELETE' }),
 
   // Prompts
   getPresets: () => request<{ presets: PromptPreset[] }>('/api/prompts/presets'),

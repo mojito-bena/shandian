@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { Loader2, Megaphone, X } from 'lucide-vue-next';
+import { Film, Loader2, Megaphone, X } from 'lucide-vue-next';
 import TopBar, { type ActivePage, type GalleryFilter } from './components/TopBar.vue';
 import CreationPanel from './components/CreationPanel.vue';
-import GalleryGrid from './components/GalleryGrid.vue';
+import GalleryGrid, { type ModeFilterKey } from './components/GalleryGrid.vue';
 import ImageStageView from './components/ImageStageView.vue';
 import EcomStudioView from './components/EcomStudioView.vue';
 import MaterialReplaceView from './components/MaterialReplaceView.vue';
+import MainImageSuiteView from './components/MainImageSuiteView.vue';
 import AdminDashboardView from './components/AdminDashboardView.vue';
+import UserCenterView from './components/UserCenterView.vue';
 import AuthView from './components/AuthView.vue';
+import HomeView from './components/HomeView.vue';
 import ProfileModal from './components/ProfileModal.vue';
 import PreviewModal from './components/PreviewModal.vue';
 import SettingsModal from './components/SettingsModal.vue';
@@ -23,7 +26,9 @@ import type {
   PromptPreset,
   Provider,
   SiteConfig,
-  StudioModel
+  StudioModel,
+  SuiteTemplate,
+  WorkCategory
 } from './types';
 
 // Auth & Site Bootstrap state
@@ -38,6 +43,9 @@ const bootstrapState = ref<BootstrapState>({
   user: null
 });
 const currentUser = ref<AuthUser | null>(null);
+const guestView = ref<'home' | 'auth'>('home');
+const authInitialTab = ref<'login' | 'register'>('login');
+const postLoginTarget = ref<'default' | 'studio'>('default');
 const announcementDismissed = ref(false);
 
 const isAdmin = computed(() => currentUser.value?.role === 'admin');
@@ -48,12 +56,16 @@ const models = ref<StudioModel[]>([]);
 const adapters = ref<AdapterMeta[]>([]);
 const presets = ref<PromptPreset[]>([]);
 const generations = ref<GenerationItem[]>([]);
+const categories = ref<WorkCategory[]>([]);
 const ecomStyles = ref<EcomStyle[]>([]);
+const suiteTemplates = ref<SuiteTemplate[]>([]);
 const materialDefaultPrompt = ref('');
 const initialMaterialDefaultPrompt = ref('');
 
 const activePage = ref<ActivePage>('studio');
 const activeFilter = ref<GalleryFilter>('image');
+const allWorksModeFilter = ref<ModeFilterKey>('all');
+const allWorksCategoryFilter = ref<string>('all');
 const searchQuery = ref('');
 const loadingGallery = ref(true);
 const submitting = ref(false);
@@ -64,6 +76,7 @@ const previewItem = ref<GenerationItem | null>(null);
 const creationPanelRef = ref<InstanceType<typeof CreationPanel> | null>(null);
 const ecomStudioRef = ref<InstanceType<typeof EcomStudioView> | null>(null);
 const materialReplaceRef = ref<InstanceType<typeof MaterialReplaceView> | null>(null);
+const mainImageSuiteRef = ref<InstanceType<typeof MainImageSuiteView> | null>(null);
 
 // Toast system
 interface Toast {
@@ -86,8 +99,13 @@ const runningCount = computed(
   () => generations.value.filter((g) => g.status === 'queued' || g.status === 'running').length
 );
 
+// Image tab strictly shows only t2i & i2i images (never ecom or material outputs)
+const studioImageItems = computed(() =>
+  generations.value.filter((g) => g.media_type === 'image' && (g.mode === 't2i' || g.mode === 'i2i'))
+);
+
 const hasRealProviderConfigured = computed(() =>
-  providers.value.some((p) => !p.is_builtin && p.has_api_key && p.is_enabled)
+  providers.value.some((p) => p.provider_type !== 'mock' && p.has_api_key && p.is_enabled)
 );
 
 let pollTimer: number | null = null;
@@ -109,6 +127,26 @@ async function fetchStyles() {
   }
 }
 
+async function fetchSuiteTemplates() {
+  if (!currentUser.value) return;
+  try {
+    const res = await api.getSuiteTemplates();
+    suiteTemplates.value = res.templates;
+  } catch {
+    // ignore
+  }
+}
+
+async function fetchCategories() {
+  if (!currentUser.value) return;
+  try {
+    const res = await api.getCategories();
+    categories.value = res.categories;
+  } catch {
+    // ignore
+  }
+}
+
 async function fetchConfig() {
   if (!currentUser.value) return;
   try {
@@ -123,7 +161,7 @@ async function fetchConfig() {
     presets.value = presetRes.presets;
     providers.value = provRes?.providers || [];
 
-    await fetchStyles();
+    await Promise.all([fetchStyles(), fetchCategories(), fetchSuiteTemplates()]);
     try {
       const settingsRes = await api.getSettings();
       if (settingsRes.material_default_prompt) {
@@ -144,19 +182,66 @@ async function fetchConfig() {
   }
 }
 
+async function refreshCurrentUser() {
+  if (!currentUser.value) return;
+  try {
+    const res = await api.getMe();
+    currentUser.value = res.user;
+  } catch {
+    // ignore
+  }
+}
+
+function syncUserCredits(nextCredits?: number) {
+  if (typeof nextCredits === 'number' && Number.isFinite(nextCredits) && currentUser.value) {
+    currentUser.value = { ...currentUser.value, credits: nextCredits };
+  }
+}
+
 async function fetchGenerations(silent = false) {
   if (!currentUser.value) return;
   if (!silent) loadingGallery.value = true;
+  const prevFailedIds = new Set(generations.value.filter((g) => g.status === 'failed').map((g) => g.id));
   try {
+    const isStudio = activePage.value === 'studio';
+    let modes: string | undefined;
+    let mediaType: string | undefined;
+    let categoryId: string | undefined;
+
+    if (isStudio && activeFilter.value === 'image') {
+      mediaType = 'image';
+      modes = 't2i,i2i';
+    } else if (isStudio && activeFilter.value === 'video') {
+      mediaType = 'video';
+    } else if (isStudio && activeFilter.value === 'all') {
+      if (allWorksModeFilter.value !== 'all') {
+        modes = allWorksModeFilter.value;
+      }
+      if (allWorksCategoryFilter.value !== 'all') {
+        categoryId = allWorksCategoryFilter.value;
+      }
+    }
+
     const res = await api.getGenerations({
-      media_type:
-        activePage.value === 'studio' && (activeFilter.value === 'image' || activeFilter.value === 'video')
-          ? activeFilter.value
-          : undefined,
-      favorite: activePage.value === 'studio' && activeFilter.value === 'favorite' ? true : undefined,
-      search: activePage.value === 'studio' ? searchQuery.value.trim() || undefined : undefined
+      media_type: mediaType,
+      modes,
+      category_id: categoryId,
+      favorite: isStudio && activeFilter.value === 'favorite' ? true : undefined,
+      search: isStudio ? searchQuery.value.trim() || undefined : undefined
     });
     generations.value = res.generations;
+
+    // If any job newly failed while polling, refresh user balance to reflect automatic refund immediately
+    const newlyFailed = res.generations.filter((g) => g.status === 'failed' && !prevFailedIds.has(g.id));
+    if (newlyFailed.length > 0 && silent) {
+      if (currentUser.value && currentUser.value.role !== 'admin') {
+        refreshCurrentUser();
+      }
+      notify({
+        type: 'error',
+        message: '生成图片失败请重试，积分已全部返还'
+      });
+    }
 
     if (previewItem.value) {
       const fresh = res.generations.find((g) => g.id === previewItem.value?.id);
@@ -193,8 +278,18 @@ watch([activeFilter, activePage], () => {
     notify({ type: 'error', message: '无权访问管理员后台' });
     return;
   }
-  if (activePage.value !== 'admin') {
+  if (activePage.value !== 'admin' && activePage.value !== 'home' && activePage.value !== 'profile') {
     fetchGenerations(activePage.value !== 'studio');
+    if (activePage.value === 'studio' && activeFilter.value === 'all') {
+      fetchCategories();
+    }
+  }
+});
+
+watch([allWorksModeFilter, allWorksCategoryFilter], () => {
+  if (!currentUser.value) return;
+  if (activePage.value === 'studio' && activeFilter.value === 'all') {
+    fetchGenerations();
   }
 });
 
@@ -232,6 +327,12 @@ async function loadBootstrap() {
   }
 }
 
+function openGuestAuth(tab: 'login' | 'register', target: 'default' | 'studio' = 'default') {
+  authInitialTab.value = tab;
+  postLoginTarget.value = target;
+  guestView.value = 'auth';
+}
+
 async function handleAuthenticated(user: AuthUser) {
   currentUser.value = user;
   bootstrapState.value = {
@@ -239,8 +340,13 @@ async function handleAuthenticated(user: AuthUser) {
     initialized: true,
     user
   };
-  // Admins land in Admin Console after fresh login; regular users land in AI Image Studio
-  activePage.value = user.role === 'admin' ? 'admin' : 'studio';
+  if (postLoginTarget.value === 'studio') {
+    activePage.value = 'studio';
+  } else {
+    // Admins land in Admin Console after fresh login; regular users land in AI Image Studio
+    activePage.value = user.role === 'admin' ? 'admin' : 'studio';
+  }
+  postLoginTarget.value = 'default';
   activeFilter.value = 'image';
   await Promise.all([fetchConfig(), fetchGenerations()]);
   syncPolling();
@@ -250,6 +356,10 @@ async function handleSessionExpired() {
   stopPolling();
   currentUser.value = null;
   generations.value = [];
+  categories.value = [];
+  suiteTemplates.value = [];
+  allWorksModeFilter.value = 'all';
+  allWorksCategoryFilter.value = 'all';
   providers.value = [];
   models.value = [];
   showSettings.value = false;
@@ -267,12 +377,17 @@ async function handleLogout() {
   stopPolling();
   currentUser.value = null;
   generations.value = [];
+  categories.value = [];
+  suiteTemplates.value = [];
+  allWorksModeFilter.value = 'all';
+  allWorksCategoryFilter.value = 'all';
   providers.value = [];
   models.value = [];
   showSettings.value = false;
   showProfile.value = false;
   previewItem.value = null;
   activePage.value = 'studio';
+  guestView.value = 'home';
   notify({ type: 'info', message: '已安全退出登录' });
   await loadBootstrap();
 }
@@ -289,11 +404,20 @@ async function handleCreateGeneration(payload: CreateGenerationPayload) {
   submitting.value = true;
   try {
     const res = await api.createGeneration(payload);
-    generations.value = [...res.generations, ...generations.value];
-    notify({
-      type: 'success',
-      message: `已提交 ${res.generations.length} 个生成任务，正在后台渲染...`
-    });
+    syncUserCredits(res.user_credits);
+    if (res.deduplicated) {
+      notify({
+        type: 'info',
+        message: '检测到重复提交，已自动复用正在进行的任务（防止重复扣费）'
+      });
+    } else {
+      generations.value = [...res.generations, ...generations.value];
+      const costHint = res.credits_charged && res.credits_charged > 0 ? `（消耗 ${res.credits_charged} 积分）` : '';
+      notify({
+        type: 'success',
+        message: `已提交 ${res.generations.length} 个生成任务${costHint}，正在后台渲染...`
+      });
+    }
     syncPolling();
   } catch (err: any) {
     notify({ type: 'error', message: err.message || '提交任务失败' });
@@ -308,7 +432,10 @@ async function handleEcomCreateJob(
 ) {
   try {
     const res = await api.createGeneration(payload);
-    generations.value = [...res.generations, ...generations.value];
+    syncUserCredits(res.user_credits);
+    if (!res.deduplicated) {
+      generations.value = [...res.generations, ...generations.value];
+    }
     if (res.generations[0] && onCreated) {
       onCreated(res.generations[0]);
     }
@@ -331,9 +458,15 @@ function handleReuse(item: GenerationItem) {
     notify({ type: 'info', message: '已切换至「材质替换」并载入产品原图、材质参考图与指令' });
     return;
   }
+  if (item.mode === 'suite') {
+    activePage.value = 'suite';
+    mainImageSuiteRef.value?.loadFromGeneration(item);
+    notify({ type: 'info', message: '已切换至「一套主图」并载入产品原图与该窗口提示词' });
+    return;
+  }
 
   activePage.value = 'studio';
-  if (activeFilter.value === 'all') {
+  if (activeFilter.value === 'all' || activeFilter.value === 'favorite') {
     activeFilter.value = item.media_type === 'video' ? 'video' : 'image';
   }
   creationPanelRef.value?.loadFromParams({
@@ -341,6 +474,8 @@ function handleReuse(item: GenerationItem) {
     prompt: item.prompt,
     negative_prompt: item.negative_prompt,
     aspect_ratio: item.aspect_ratio,
+    resolution: item.resolution,
+    output_format: item.output_format,
     duration: item.duration,
     seed: item.seed,
     reference_image_url: item.reference_image_url,
@@ -360,7 +495,7 @@ function handleUseAsReference(item: GenerationItem) {
 
 function handleToVideo(item: GenerationItem) {
   activePage.value = 'studio';
-  if (activeFilter.value === 'all') {
+  if (activeFilter.value === 'all' || activeFilter.value === 'favorite') {
     activeFilter.value = 'video';
   }
   creationPanelRef.value?.loadFromParams({
@@ -399,22 +534,129 @@ async function handleFavorite(item: GenerationItem) {
 async function handleRetry(item: GenerationItem) {
   try {
     const res = await api.retryGeneration(item.id);
+    syncUserCredits(res.user_credits);
     const idx = generations.value.findIndex((g) => g.id === item.id);
     if (idx !== -1) generations.value[idx] = res.generation;
-    notify({ type: 'info', message: '已重新发起生成任务' });
+    const costHint = res.credits_charged && res.credits_charged > 0 ? `（消耗 ${res.credits_charged} 积分）` : '';
+    notify({ type: 'info', message: `已重新发起生成任务${costHint}` });
     syncPolling();
   } catch (err: any) {
     notify({ type: 'error', message: err.message });
   }
 }
 
+async function handleRegenerate(item: GenerationItem) {
+  const freshKey =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `regen-${crypto.randomUUID()}`
+      : `regen-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+  await handleCreateGeneration({
+    mode: item.mode,
+    model_id: item.model_id,
+    prompt: item.prompt,
+    negative_prompt: item.negative_prompt || '',
+    aspect_ratio: item.aspect_ratio || '1:1',
+    resolution: item.resolution || undefined,
+    output_format: item.output_format || undefined,
+    duration: item.duration ?? undefined,
+    count: 1,
+    seed: '',
+    reference_image_url: item.reference_image_url || '',
+    main_image_url: item.main_image_url || '',
+    reference_images: item.reference_images || [],
+    extra_params: item.extra_params || {},
+    idempotency_key: freshKey
+  });
+}
+
 async function handleDelete(item: GenerationItem) {
   try {
     await api.deleteGeneration(item.id);
     generations.value = generations.value.filter((g) => g.id !== item.id);
+    fetchCategories();
     notify({ type: 'success', message: '已删除作品记录' });
   } catch (err: any) {
     notify({ type: 'error', message: err.message });
+  }
+}
+
+async function handleCreateCategory(payload: { name: string; color: string }) {
+  try {
+    const res = await api.createCategory(payload);
+    categories.value = [...categories.value, res.category];
+    notify({ type: 'success', message: `已创建分类「${res.category.name}」` });
+  } catch (err: any) {
+    notify({ type: 'error', message: err.message || '创建分类失败' });
+  }
+}
+
+async function handleUpdateCategory(payload: { id: string; name: string; color: string }) {
+  try {
+    const res = await api.updateCategory(payload.id, { name: payload.name, color: payload.color });
+    categories.value = categories.value.map((c) => (c.id === payload.id ? res.category : c));
+    // Refresh generation category badge names if currently showing
+    generations.value = generations.value.map((g) =>
+      g.category_id === payload.id
+        ? { ...g, category_name: res.category.name, category_color: res.category.color }
+        : g
+    );
+    notify({ type: 'success', message: `已更新分类「${res.category.name}」` });
+  } catch (err: any) {
+    notify({ type: 'error', message: err.message || '更新分类失败' });
+  }
+}
+
+async function handleDeleteCategory(cat: WorkCategory) {
+  if (!confirm(`确定删除分类「${cat.name}」吗？（分类内的图片不会被删除，将变为未分类）`)) return;
+  try {
+    await api.deleteCategory(cat.id);
+    categories.value = categories.value.filter((c) => c.id !== cat.id);
+    if (allWorksCategoryFilter.value === cat.id) {
+      allWorksCategoryFilter.value = 'all';
+    }
+    generations.value = generations.value.map((g) =>
+      g.category_id === cat.id ? { ...g, category_id: null, category_name: '', category_color: '' } : g
+    );
+    notify({ type: 'success', message: `已删除分类「${cat.name}」` });
+  } catch (err: any) {
+    notify({ type: 'error', message: err.message || '删除分类失败' });
+  }
+}
+
+async function handleAssignCategory({
+  item,
+  categoryId
+}: {
+  item: GenerationItem;
+  categoryId: string | null;
+}) {
+  try {
+    const res = await api.setGenerationCategory(item.id, categoryId);
+    const updated = res.generation;
+    // Update in list (or remove from current filtered view if no longer matching active category filter)
+    if (
+      activePage.value === 'studio' &&
+      activeFilter.value === 'all' &&
+      ((allWorksCategoryFilter.value === 'uncategorized' && updated.category_id) ||
+        (allWorksCategoryFilter.value !== 'all' &&
+          allWorksCategoryFilter.value !== 'uncategorized' &&
+          updated.category_id !== allWorksCategoryFilter.value))
+    ) {
+      generations.value = generations.value.filter((g) => g.id !== item.id);
+    } else {
+      generations.value = generations.value.map((g) => (g.id === item.id ? updated : g));
+    }
+    if (previewItem.value?.id === item.id) {
+      previewItem.value = updated;
+    }
+    await fetchCategories();
+    notify({
+      type: 'success',
+      message: updated.category_name ? `已归入分类「${updated.category_name}」` : '已取消该作品分类'
+    });
+  } catch (err: any) {
+    notify({ type: 'error', message: err.message || '更新作品分类失败' });
   }
 }
 
@@ -438,12 +680,39 @@ onUnmounted(() => {
     <span class="text-xs font-medium">正在验证安全会话...</span>
   </div>
 
-  <!-- Unauthenticated / First-Time Admin Setup Portal -->
+  <!-- Unauthenticated: First-Time Admin Setup OR Home Landing Page OR Split-Screen Login -->
   <AuthView
-    v-else-if="!currentUser"
+    v-else-if="!currentUser && (!bootstrapState.initialized || guestView === 'auth')"
     :bootstrap="bootstrapState"
+    :initial-tab="authInitialTab"
+    :show-back-home="bootstrapState.initialized"
     @authenticated="handleAuthenticated"
+    @back-home="guestView = 'home'"
     @notify="notify"
+  />
+
+  <HomeView
+    v-else-if="!currentUser"
+    :site-name="bootstrapState.site_name"
+    :current-user="null"
+    :allow-registration="bootstrapState.allow_registration"
+    @go-login="openGuestAuth('login', 'default')"
+    @go-register="openGuestAuth('register', 'studio')"
+    @go-create="openGuestAuth('login', 'studio')"
+  />
+
+  <!-- Authenticated: Full-Bleed Home View when activePage === 'home' -->
+  <HomeView
+    v-else-if="activePage === 'home'"
+    :site-name="bootstrapState.site_name"
+    :current-user="currentUser"
+    :allow-registration="bootstrapState.allow_registration"
+    @go-login="activePage = 'studio'"
+    @go-create="
+      activePage = 'studio';
+      activeFilter = 'image';
+    "
+    @go-admin="activePage = 'admin'"
   />
 
   <!-- Authenticated Application Shell -->
@@ -483,23 +752,25 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <!-- View 1: Standard Studio -->
+    <!-- View 1: Standard Studio (left CreationPanel shown ONLY in 'image' tab; hidden in 'all', 'video', 'favorite') -->
     <main v-show="activePage === 'studio'" class="flex flex-1 flex-col lg:flex-row lg:overflow-hidden">
       <CreationPanel
-        v-show="activeFilter !== 'all'"
+        v-show="activeFilter === 'image'"
         ref="creationPanelRef"
         :models="models"
         :presets="presets"
         :submitting="submitting"
         :is-admin="isAdmin"
+        :user-credits="currentUser.credits"
         @submit="handleCreateGeneration"
         @open-settings="isAdmin && (showSettings = true)"
+        @open-user-center="activePage = 'profile'"
         @notify="notify"
       />
 
       <ImageStageView
         v-if="activeFilter === 'image'"
-        :items="generations"
+        :items="studioImageItems"
         :presets="presets"
         :loading="loadingGallery"
         @preview="previewItem = $event"
@@ -507,18 +778,46 @@ onUnmounted(() => {
         @use-as-reference="handleUseAsReference"
         @favorite="handleFavorite"
         @retry="handleRetry"
+        @regenerate="handleRegenerate"
         @delete="handleDelete"
         @use-preset="handleUsePreset"
         @view-all="activeFilter = 'all'"
         @notify="notify"
       />
 
+      <!-- Video Tab: Coming Soon Placeholder -->
+      <section
+        v-else-if="activeFilter === 'video'"
+        class="flex flex-1 flex-col items-center justify-center bg-slate-50/70 p-8 text-center dark:bg-[#090b10]"
+      >
+        <div
+          class="flex max-w-md flex-col items-center rounded-3xl border border-dashed border-slate-300/90 bg-white/90 px-10 py-14 shadow-xs dark:border-white/[0.12] dark:bg-[#111520]"
+        >
+          <div
+            class="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-50 to-indigo-50 ring-1 ring-amber-200/80 dark:from-indigo-500/15 dark:to-amber-500/15 dark:ring-white/15"
+          >
+            <Film class="h-8 w-8 text-amber-600 dark:text-amber-300" />
+          </div>
+          <h2 class="text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+            此功能尚未开放
+          </h2>
+          <p class="mt-2.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+            视频创作功能正在加速研发与对接中，敬请期待。您可以先体验「图片」「电商生图」与「材质替换」功能。
+          </p>
+        </div>
+      </section>
+
       <GalleryGrid
         v-else
         :items="generations"
         :presets="presets"
         :loading="loadingGallery"
-        :full-width="activeFilter === 'all'"
+        :full-width="activeFilter === 'all' || activeFilter === 'favorite' || activeFilter === 'video'"
+        :show-category-bar="activeFilter === 'all'"
+        :is-favorites-view="activeFilter === 'favorite'"
+        :categories="categories"
+        v-model:selected-mode-filter="allWorksModeFilter"
+        v-model:selected-category-id="allWorksCategoryFilter"
         @preview="previewItem = $event"
         @reuse="handleReuse"
         @to-video="handleToVideo"
@@ -526,6 +825,10 @@ onUnmounted(() => {
         @retry="handleRetry"
         @delete="handleDelete"
         @use-preset="handleUsePreset"
+        @create-category="handleCreateCategory"
+        @update-category="handleUpdateCategory"
+        @delete-category="handleDeleteCategory"
+        @assign-category="handleAssignCategory"
       />
     </main>
 
@@ -536,6 +839,7 @@ onUnmounted(() => {
       :models="models"
       :generations="generations"
       :is-admin="isAdmin"
+      :user-credits="currentUser.credits"
       v-model:styles="ecomStyles"
       @create-job="handleEcomCreateJob"
       @open-settings="isAdmin && (showSettings = true)"
@@ -552,6 +856,7 @@ onUnmounted(() => {
       :models="models"
       :generations="generations"
       :is-admin="isAdmin"
+      :user-credits="currentUser.credits"
       v-model:material-default-prompt="materialDefaultPrompt"
       :initial-material-default-prompt="initialMaterialDefaultPrompt"
       @create-job="handleEcomCreateJob"
@@ -561,7 +866,33 @@ onUnmounted(() => {
       @notify="notify"
     />
 
-    <!-- View 4: Dedicated Admin Console (strictly rendered ONLY for Admins) -->
+    <!-- View 3b: Dedicated 1-to-8 Main Image Suite Studio -->
+    <MainImageSuiteView
+      v-show="activePage === 'suite'"
+      ref="mainImageSuiteRef"
+      :models="models"
+      :generations="generations"
+      :templates="suiteTemplates"
+      :is-admin="isAdmin"
+      :user-credits="currentUser.credits"
+      @create-job="handleEcomCreateJob"
+      @open-settings="isAdmin && (showSettings = true)"
+      @preview="previewItem = $event"
+      @retry="handleRetry"
+      @refresh-templates="fetchSuiteTemplates"
+      @notify="notify"
+    />
+
+    <!-- View 4: Dedicated Personal Center (Avatar, Password, Credits Balance, Daily Chart & Model Preferences) -->
+    <UserCenterView
+      v-if="activePage === 'profile'"
+      :user="currentUser"
+      @updated="currentUser = $event"
+      @back-to-studio="activePage = 'studio'"
+      @notify="notify"
+    />
+
+    <!-- View 5: Dedicated Admin Console (strictly rendered ONLY for Admins) -->
     <AdminDashboardView
       v-if="isAdmin && activePage === 'admin'"
       :current-user="currentUser"
@@ -570,6 +901,7 @@ onUnmounted(() => {
       @back-to-studio="activePage = 'studio'"
       @open-api-settings="showSettings = true"
       @refresh-config="fetchConfig"
+      @refresh-user="refreshCurrentUser"
       @site-config-updated="handleSiteConfigUpdated"
       @preview="previewItem = $event"
       @notify="notify"
@@ -577,11 +909,13 @@ onUnmounted(() => {
 
     <PreviewModal
       :item="previewItem"
+      :categories="categories"
       @close="previewItem = null"
       @reuse="handleReuse"
       @to-video="handleToVideo"
       @favorite="handleFavorite"
       @delete="handleDelete"
+      @assign-category="handleAssignCategory"
     />
 
     <ProfileModal

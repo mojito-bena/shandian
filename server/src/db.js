@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SCAPI_BASE_URL, SCAPI_MODEL_SPECS } from './config/scapiModels.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -11,8 +12,9 @@ export const DATA_DIR = path.join(serverRoot, 'data');
 export const STORAGE_DIR = path.join(serverRoot, 'storage');
 export const UPLOADS_DIR = path.join(STORAGE_DIR, 'uploads');
 export const OUTPUTS_DIR = path.join(STORAGE_DIR, 'outputs');
+export const AVATARS_DIR = path.join(STORAGE_DIR, 'avatars');
 
-for (const dir of [DATA_DIR, STORAGE_DIR, UPLOADS_DIR, OUTPUTS_DIR]) {
+for (const dir of [DATA_DIR, STORAGE_DIR, UPLOADS_DIR, OUTPUTS_DIR, AVATARS_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -135,7 +137,7 @@ db.exec(`
     display_name TEXT NOT NULL,
     model_key TEXT NOT NULL,
     media_type TEXT NOT NULL CHECK(media_type IN ('image', 'video')),
-    adapter_type TEXT NOT NULL CHECK(adapter_type IN ('mock', 'openai-images', 'openai-chat-image', 'async-video')),
+    adapter_type TEXT NOT NULL CHECK(adapter_type IN ('mock', 'scapi', 'openai-images', 'openai-chat-image', 'async-video')),
     supports_reference INTEGER NOT NULL DEFAULT 1,
     description TEXT NOT NULL DEFAULT '',
     config_json TEXT NOT NULL DEFAULT '{}',
@@ -149,7 +151,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS generations (
     id TEXT PRIMARY KEY,
     batch_id TEXT NOT NULL DEFAULT '',
-    mode TEXT NOT NULL CHECK(mode IN ('t2i', 'i2i', 'ecom', 'material', 't2v', 'i2v')),
+    mode TEXT NOT NULL CHECK(mode IN ('t2i', 'i2i', 'ecom', 'material', 'suite', 't2v', 'i2v')),
     media_type TEXT NOT NULL CHECK(media_type IN ('image', 'video')),
     status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued', 'running', 'succeeded', 'failed')),
     progress INTEGER NOT NULL DEFAULT 0,
@@ -231,6 +233,57 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
+  CREATE TABLE IF NOT EXISTS categories (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL DEFAULT 'indigo',
+    sort_order INTEGER NOT NULL DEFAULT 100,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS credit_transactions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    type TEXT NOT NULL CHECK(type IN ('consume', 'refund', 'admin_grant', 'admin_deduct', 'signup_bonus')),
+    amount INTEGER NOT NULL,
+    balance_after INTEGER NOT NULL,
+    model_id TEXT NOT NULL DEFAULT '',
+    model_name TEXT NOT NULL DEFAULT '',
+    resolution TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT '',
+    generation_id TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    operator_id TEXT DEFAULT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS suite_templates (
+    id TEXT PRIMARY KEY,
+    user_id TEXT DEFAULT NULL,
+    name TEXT NOT NULL,
+    badge TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    slots_json TEXT NOT NULL DEFAULT '[]',
+    is_system INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 100,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_suite_templates_user_id ON suite_templates(user_id);
+
+  CREATE INDEX IF NOT EXISTS idx_credit_tx_user_created ON credit_transactions(user_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_credit_tx_user_type ON credit_transactions(user_id, type);
+  CREATE INDEX IF NOT EXISTS idx_credit_tx_gen_id ON credit_transactions(generation_id);
+
+  CREATE INDEX IF NOT EXISTS idx_categories_user_id ON categories(user_id);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_user_name ON categories(user_id, name COLLATE NOCASE);
+
   CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
   CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
   CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
@@ -250,18 +303,35 @@ function migrateSchema() {
   const needsMigration =
     !cols.includes('main_image_url') ||
     !cols.includes('reference_images') ||
-    (tableRow?.sql && (!tableRow.sql.includes("'ecom'") || !tableRow.sql.includes("'material'")));
+    (tableRow?.sql &&
+      (!tableRow.sql.includes("'ecom'") ||
+        !tableRow.sql.includes("'material'") ||
+        !tableRow.sql.includes("'suite'")));
 
   if (needsMigration) {
+    db.exec('PRAGMA foreign_keys = OFF;');
     db.exec('BEGIN TRANSACTION;');
     try {
-      const hasMain = cols.includes('main_image_url');
-      const hasRefs = cols.includes('reference_images');
+      const targetCols = [
+        'id', 'user_id', 'batch_id', 'mode', 'media_type', 'status', 'progress',
+        'remote_task_id', 'remote_status', 'provider_id', 'provider_name', 'model_id',
+        'model_name', 'model_key', 'prompt', 'negative_prompt', 'aspect_ratio',
+        'resolution', 'output_format', 'size', 'duration', 'seed',
+        'reference_image_url', 'main_image_url', 'reference_images', 'extra_params',
+        'output_url', 'remote_output_url', 'mime_type', 'width', 'height',
+        'error_message', 'is_favorite', 'idempotency_key', 'retry_count', 'category_id',
+        'credits_cost', 'credits_refunded', 'started_at_ms', 'duration_ms',
+        'created_at', 'updated_at'
+      ];
+      const existingSet = new Set(cols);
+      const copyCols = targetCols.filter((c) => existingSet.has(c));
+
       db.exec(`
-        CREATE TABLE generations_v2 (
+        CREATE TABLE generations_v3 (
           id TEXT PRIMARY KEY,
+          user_id TEXT DEFAULT NULL,
           batch_id TEXT NOT NULL DEFAULT '',
-          mode TEXT NOT NULL CHECK(mode IN ('t2i', 'i2i', 'ecom', 'material', 't2v', 'i2v')),
+          mode TEXT NOT NULL CHECK(mode IN ('t2i', 'i2i', 'ecom', 'material', 'suite', 't2v', 'i2v')),
           media_type TEXT NOT NULL CHECK(media_type IN ('image', 'video')),
           status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued', 'running', 'succeeded', 'failed')),
           progress INTEGER NOT NULL DEFAULT 0,
@@ -275,6 +345,8 @@ function migrateSchema() {
           prompt TEXT NOT NULL,
           negative_prompt TEXT NOT NULL DEFAULT '',
           aspect_ratio TEXT NOT NULL DEFAULT '1:1',
+          resolution TEXT NOT NULL DEFAULT '',
+          output_format TEXT NOT NULL DEFAULT '',
           size TEXT NOT NULL DEFAULT '1024x1024',
           duration INTEGER DEFAULT NULL,
           seed TEXT NOT NULL DEFAULT '',
@@ -289,27 +361,22 @@ function migrateSchema() {
           height INTEGER DEFAULT NULL,
           error_message TEXT NOT NULL DEFAULT '',
           is_favorite INTEGER NOT NULL DEFAULT 0,
+          idempotency_key TEXT NOT NULL DEFAULT '',
+          retry_count INTEGER NOT NULL DEFAULT 0,
+          category_id TEXT DEFAULT NULL,
+          credits_cost INTEGER NOT NULL DEFAULT 0,
+          credits_refunded INTEGER NOT NULL DEFAULT 0,
+          started_at_ms INTEGER DEFAULT NULL,
+          duration_ms INTEGER DEFAULT NULL,
           created_at TEXT NOT NULL DEFAULT (datetime('now')),
           updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
 
-        INSERT INTO generations_v2 (
-          id, batch_id, mode, media_type, status, progress, remote_task_id, remote_status,
-          provider_id, provider_name, model_id, model_name, model_key,
-          prompt, negative_prompt, aspect_ratio, size, duration, seed,
-          reference_image_url, main_image_url, reference_images, extra_params, output_url, remote_output_url, mime_type,
-          width, height, error_message, is_favorite, created_at, updated_at
-        )
-        SELECT
-          id, batch_id, mode, media_type, status, progress, remote_task_id, remote_status,
-          provider_id, provider_name, model_id, model_name, model_key,
-          prompt, negative_prompt, aspect_ratio, size, duration, seed,
-          reference_image_url, ${hasMain ? 'main_image_url' : "''"}, ${hasRefs ? 'reference_images' : "'[]'"}, extra_params, output_url, remote_output_url, mime_type,
-          width, height, error_message, is_favorite, created_at, updated_at
-        FROM generations;
+        INSERT INTO generations_v3 (${copyCols.join(', ')})
+        SELECT ${copyCols.join(', ')} FROM generations;
 
         DROP TABLE generations;
-        ALTER TABLE generations_v2 RENAME TO generations;
+        ALTER TABLE generations_v3 RENAME TO generations;
         CREATE INDEX IF NOT EXISTS idx_generations_created_at ON generations(created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_generations_media_type ON generations(media_type);
         CREATE INDEX IF NOT EXISTS idx_generations_status ON generations(status);
@@ -318,15 +385,101 @@ function migrateSchema() {
     } catch (err) {
       db.exec('ROLLBACK;');
       throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
     }
   }
 
-  // Add user_id column to generations for strict per-user data isolation
+  // Add user_id, resolution, output_format, idempotency_key, retry_count columns to generations
   const genColsAfter = db.prepare('PRAGMA table_info(generations)').all().map((c) => c.name);
   if (!genColsAfter.includes('user_id')) {
     db.exec('ALTER TABLE generations ADD COLUMN user_id TEXT DEFAULT NULL;');
   }
+  if (!genColsAfter.includes('resolution')) {
+    db.exec("ALTER TABLE generations ADD COLUMN resolution TEXT NOT NULL DEFAULT '';");
+  }
+  if (!genColsAfter.includes('output_format')) {
+    db.exec("ALTER TABLE generations ADD COLUMN output_format TEXT NOT NULL DEFAULT '';");
+  }
+  if (!genColsAfter.includes('idempotency_key')) {
+    db.exec("ALTER TABLE generations ADD COLUMN idempotency_key TEXT NOT NULL DEFAULT '';");
+  }
+  if (!genColsAfter.includes('retry_count')) {
+    db.exec('ALTER TABLE generations ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!genColsAfter.includes('category_id')) {
+    db.exec('ALTER TABLE generations ADD COLUMN category_id TEXT DEFAULT NULL;');
+  }
+  if (!genColsAfter.includes('credits_cost')) {
+    db.exec('ALTER TABLE generations ADD COLUMN credits_cost INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!genColsAfter.includes('credits_refunded')) {
+    db.exec('ALTER TABLE generations ADD COLUMN credits_refunded INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!genColsAfter.includes('started_at_ms')) {
+    db.exec('ALTER TABLE generations ADD COLUMN started_at_ms INTEGER DEFAULT NULL;');
+  }
+  if (!genColsAfter.includes('duration_ms')) {
+    db.exec('ALTER TABLE generations ADD COLUMN duration_ms INTEGER DEFAULT NULL;');
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_generations_user_id ON generations(user_id);');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_generations_category_id ON generations(category_id);');
+  db.exec(
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_generations_user_idempotency ON generations(user_id, idempotency_key) WHERE idempotency_key != '';"
+  );
+
+  // Add credits column to users table
+  const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  if (!userCols.includes('credits')) {
+    db.exec('ALTER TABLE users ADD COLUMN credits INTEGER NOT NULL DEFAULT 0;');
+  }
+
+  // Migrate models table CHECK constraint if 'scapi' adapter_type is not yet allowed
+  const modelsTableRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'models'")
+    .get();
+  if (modelsTableRow?.sql && !modelsTableRow.sql.includes("'scapi'")) {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec('BEGIN TRANSACTION;');
+    try {
+      db.exec(`
+        CREATE TABLE models_v2 (
+          id TEXT PRIMARY KEY,
+          provider_id TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          model_key TEXT NOT NULL,
+          media_type TEXT NOT NULL CHECK(media_type IN ('image', 'video')),
+          adapter_type TEXT NOT NULL CHECK(adapter_type IN ('mock', 'scapi', 'openai-images', 'openai-chat-image', 'async-video')),
+          supports_reference INTEGER NOT NULL DEFAULT 1,
+          description TEXT NOT NULL DEFAULT '',
+          config_json TEXT NOT NULL DEFAULT '{}',
+          is_enabled INTEGER NOT NULL DEFAULT 1,
+          sort_order INTEGER NOT NULL DEFAULT 100,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          FOREIGN KEY (provider_id) REFERENCES providers(id) ON DELETE CASCADE
+        );
+
+        INSERT INTO models_v2 (
+          id, provider_id, display_name, model_key, media_type, adapter_type,
+          supports_reference, description, config_json, is_enabled, sort_order, created_at, updated_at
+        )
+        SELECT
+          id, provider_id, display_name, model_key, media_type, adapter_type,
+          supports_reference, description, config_json, is_enabled, sort_order, created_at, updated_at
+        FROM models;
+
+        DROP TABLE models;
+        ALTER TABLE models_v2 RENAME TO models;
+      `);
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
 
   // Ensure default ecom, material & site configuration settings exist
   const defaultSettings = [
@@ -335,7 +488,8 @@ function migrateSchema() {
     ['site_name', '闪电空间'],
     ['allow_registration', 'true'],
     ['site_announcement', ''],
-    ['require_email_verification', 'false']
+    ['require_email_verification', 'false'],
+    ['new_user_signup_credits', '0']
   ];
   const insertSetting = db.prepare(`
     INSERT OR IGNORE INTO app_settings (key, value)
@@ -406,6 +560,176 @@ function migrateSchema() {
 
     for (const s of initialStyles) {
       insertStyle.run(s.id, s.name, s.badge, s.prompt, s.is_default, s.sort_order);
+    }
+  }
+
+  // Seed built-in 8-slot Main Image Suite templates if empty
+  const suiteTplCount = db.prepare('SELECT COUNT(*) AS count FROM suite_templates').get().count;
+  if (suiteTplCount === 0) {
+    const insertSuiteTpl = db.prepare(`
+      INSERT INTO suite_templates (id, user_id, name, badge, description, slots_json, is_system, sort_order)
+      VALUES (?, NULL, ?, ?, ?, ?, 1, ?)
+    `);
+
+    const defaultSuiteTemplates = [
+      {
+        id: 'suite-tpl-amazon-8',
+        name: '亚马逊全套 8 张主附图模板',
+        badge: '官方推荐',
+        description: '覆盖纯白主图、核心卖点、生活场景、工艺细节、尺寸参数、多角度、使用对比与品牌氛围完整 8 图体系',
+        sort_order: 1,
+        slots: [
+          {
+            name: '主图 · 纯白棚拍',
+            prompt:
+              '以参考图中的产品为唯一主体，保持产品造型、颜色、比例与全部细节完全一致，制作一张符合亚马逊标准的纯白背景(#FFFFFF)高清商业棚拍主图，产品居中占画面约85%，柔和自然底部阴影，光线通透有立体质感，无任何文字水印。'
+          },
+          {
+            name: '附图1 · 核心卖点信息图',
+            prompt:
+              '以参考图中的产品为主体，保持产品原始外观不变，制作一张高转化亚马逊电商卖点信息图，干净高级浅灰白背景，搭配3-4个简洁英文核心卖点图标与精炼标题排版，构图平衡清晰，商业广告级质感。'
+          },
+          {
+            name: '附图2 · 生活使用场景',
+            prompt:
+              '将参考图中的产品自然融入欧美现代明亮家居生活使用场景中，真实自然阳光透过窗户洒在产品表面，保持产品原始结构、比例与材质细节完全不变，营造温馨高级的日常使用氛围，商业摄影景深。'
+          },
+          {
+            name: '附图3 · 材质与工艺细节特写',
+            prompt:
+              '基于参考图中的产品，制作一张产品局部工艺与材质细节微距特写图，突出表面肌理、边缘做工、接缝结构与细腻光泽，画面配有1-2个简洁放大细节圆框标注，整体呈现高端品质感。'
+          },
+          {
+            name: '附图4 · 尺寸规格标注图',
+            prompt:
+              '以参考图中的产品为主体，正面清晰摆放在极简浅色商业棚拍背景中，制作一张亚马逊规范尺寸参数图，搭配清晰简洁的辅助测量线条与留白比例标注区域，产品结构与比例100%忠实原图。'
+          },
+          {
+            name: '附图5 · 多角度展示图',
+            prompt:
+              '严格保持参考图产品的造型、配色与全部部件一致，生成一张商业棚拍三视角/45度立体展示图，展现产品侧面与背面轮廓层次，干净明亮渐变背景，专业影棚轮廓光勾勒质感。'
+          },
+          {
+            name: '附图6 · 场景搭配与户外氛围',
+            prompt:
+              '将参考图中的产品自然摆放在精致现代室内或庭院休闲空间中，周围搭配协调的绿植、木质或石材装饰元素，光线通透柔和，突出产品百搭设计与高颜值视觉吸引力，保持产品主体完全一致。'
+          },
+          {
+            name: '附图7 · 品牌海报氛围主视觉',
+            prompt:
+              '以参考图中的产品为视觉焦点，打造一张高级轻奢电商旗舰品牌主视觉海报，精致台面与戏剧化高级光影层次，柔和景深背景，留出顶部简洁英文品牌口号排版空间，高级商业广告摄影质感。'
+          }
+        ]
+      },
+      {
+        id: 'suite-tpl-lifestyle-warm',
+        name: '温馨家居生活氛围套图',
+        badge: '家居爆款',
+        description: '主打欧美自然光家居与庭院生活感，柔和暖色调统一全套 8 张主附图视觉调性',
+        sort_order: 2,
+        slots: [
+          {
+            name: '主图 · 暖光纯白主图',
+            prompt:
+              '严格保留参考图产品的完整外形与颜色，纯白背景高质感商业主图，自然柔和棚拍光影与淡淡投影，清晰利落，适合家居类目高点击主图。'
+          },
+          {
+            name: '附图1 · 客厅自然光场景',
+            prompt:
+              '将参考图产品放置在欧美原木风温馨客厅中，午后暖阳透过白纱窗帘照亮产品，搭配亚麻地毯与绿植，保持产品原貌不变，真实杂志级家居摄影。'
+          },
+          {
+            name: '附图2 · 卖点拆解图',
+            prompt:
+              '保持参考图产品原貌，在米白暖灰背景中设计温馨杂志风卖点介绍图，搭配3组极简线条图标与英文卖点短句，配色柔和协调高级。'
+          },
+          {
+            name: '附图3 · 局部质感特写',
+            prompt:
+              '对参考图产品的核心材质与触感细节进行近距离特写拍摄，暖调侧逆光勾勒细腻纹理与扎实做工，浅景深凸显品质细节。'
+          },
+          {
+            name: '附图4 · 空间尺寸示意',
+            prompt:
+              '以参考图产品为中心，摆放在清爽米色墙面前的极简空间中，搭配干净利落的线条尺寸标注布局，直观展现体量与比例。'
+          },
+          {
+            name: '附图5 · 庭院/阳台休闲场景',
+            prompt:
+              '将参考图产品融入阳光明媚的欧美庭院或露台休闲角落，周围有温暖木地板与绿植点缀，画面松弛惬意，产品结构完全一致。'
+          },
+          {
+            name: '附图6 · 搭配组合展示',
+            prompt:
+              '围绕参考图产品打造精致的家居软装搭配场景，柔和暖光、自然阴影与协调的抱枕/茶几/绿植陪衬，凸显产品的空间融入度。'
+          },
+          {
+            name: '附图7 · 品牌生活美学收尾图',
+            prompt:
+              '以参考图产品为主角，暖金黄昏室内灯光氛围，呈现高端温馨家居品牌广告大片感，构图克制有留白，质感真实自然。'
+          }
+        ]
+      },
+      {
+        id: 'suite-tpl-tech-minimal',
+        name: '3C 极简科技风套图',
+        badge: '科技极简',
+        description: '冷灰纯白与金属光影基调，适合数码、小家电与现代工业设计类产品 8 张套图',
+        sort_order: 3,
+        slots: [
+          {
+            name: '主图 · 极简纯白主图',
+            prompt:
+              '严格锁定参考图产品的外观、结构与表面材质，纯白背景高精度工业级商业棚拍主图，锐利清晰的轮廓高光与克制底部阴影，苹果风极简质感。'
+          },
+          {
+            name: '附图1 · 核心性能参数图',
+            prompt:
+              '以参考图产品为核心，浅冷灰渐变极简科技风背景，搭配清晰模块化英文性能卖点卡片与图标，现代网格排版，锐利精准。'
+          },
+          {
+            name: '附图2 · 现代桌面办公场景',
+            prompt:
+              '将参考图产品摆放在极简现代设计师工作台或科技桌面场景中，利落柔和漫反射光线，干净高级冷暖对比，产品外观100%忠实原图。'
+          },
+          {
+            name: '附图3 · 精密细节与接口特写',
+            prompt:
+              '近距离微距展示参考图产品的精密工业设计、表面磨砂/金属质感与边缘倒角工艺，影棚轮廓光突出高级材质表现力。'
+          },
+          {
+            name: '附图4 · 尺寸与便携示意',
+            prompt:
+              '参考图产品正面居中呈现于极简冷灰背景，搭配精密工程感线条尺寸标注，直观传达紧凑比例与人体工学设计。'
+          },
+          {
+            name: '附图5 · 暗调质感高光大片',
+            prompt:
+              '将参考图产品置于深灰曜石质感台面上，精准顶光与柔和边缘轮廓光勾勒产品立体线条，极具科技旗舰质感，不改变产品原有颜色与造型。'
+          },
+          {
+            name: '附图6 · 多场景适用展示',
+            prompt:
+              '以干净现代的分屏或组合构图展示参考图产品在居家、办公、出行等多场景下的优雅实用表现，保持产品外观高度统一。'
+          },
+          {
+            name: '附图7 · 极简品牌视觉海报',
+            prompt:
+              '以参考图产品为绝对主角，打造极简工业风旗舰品牌海报，干净建筑感几何光影背景，高级克制构图，呈现国际一线品牌视觉水准。'
+          }
+        ]
+      }
+    ];
+
+    for (const tpl of defaultSuiteTemplates) {
+      insertSuiteTpl.run(
+        tpl.id,
+        tpl.name,
+        tpl.badge,
+        tpl.description,
+        JSON.stringify(tpl.slots),
+        tpl.sort_order
+      );
     }
   }
 }
@@ -535,6 +859,44 @@ function seedDefaults() {
 
 seedDefaults();
 
+/**
+ * Idempotently ensure built-in SCAPI provider (env-key managed) & Phase-1 SCAPI models exist.
+ * Does NOT overwrite user/admin customizations if already present.
+ */
+function ensureScapiCatalog() {
+  db.prepare(`
+    INSERT OR IGNORE INTO providers (id, name, base_url, api_key, provider_type, custom_headers, is_enabled, is_builtin)
+    VALUES (?, ?, ?, '', 'scapi-env', '{}', 1, 1)
+  `).run('provider-scapi', 'SCAPI 官方中转站 (环境变量密钥)', SCAPI_BASE_URL);
+
+  const insertModel = db.prepare(`
+    INSERT OR IGNORE INTO models (
+      id, provider_id, display_name, model_key, media_type, adapter_type,
+      supports_reference, description, config_json, is_enabled, sort_order
+    )
+    VALUES (?, 'provider-scapi', ?, ?, 'image', 'scapi', 1, ?, ?, 1, ?)
+  `);
+
+  for (const spec of SCAPI_MODEL_SPECS) {
+    insertModel.run(
+      spec.id,
+      spec.displayName,
+      spec.modelKey,
+      spec.description,
+      JSON.stringify({
+        endpoint: spec.endpoint,
+        statusEndpoint: spec.statusEndpoint,
+        docId: spec.docId,
+        referenceField: spec.referenceField,
+        referenceFormat: spec.referenceFormat
+      }),
+      spec.sortOrder
+    );
+  }
+}
+
+ensureScapiCatalog();
+
 export function isAdminInitialized() {
   const row = db.prepare("SELECT COUNT(*) AS count FROM users WHERE role = 'admin'").get();
   return (row?.count || 0) > 0;
@@ -543,7 +905,7 @@ export function isAdminInitialized() {
 export function getSiteConfig() {
   const rows = db
     .prepare(
-      "SELECT key, value FROM app_settings WHERE key IN ('site_name', 'allow_registration', 'site_announcement', 'require_email_verification')"
+      "SELECT key, value FROM app_settings WHERE key IN ('site_name', 'allow_registration', 'site_announcement', 'require_email_verification', 'new_user_signup_credits')"
     )
     .all();
   const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
@@ -552,6 +914,7 @@ export function getSiteConfig() {
     allow_registration: map.allow_registration !== 'false',
     site_announcement: map.site_announcement || '',
     require_email_verification: map.require_email_verification === 'true',
+    new_user_signup_credits: Math.max(0, Math.round(Number(map.new_user_signup_credits || 0) || 0)),
     smtp_configured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER)
   };
 }
@@ -567,6 +930,7 @@ export function serializeUser(row) {
     bio: row.bio || '',
     role: row.role,
     status: row.status,
+    credits: Number(row.credits || 0),
     email_verified: Boolean(row.email_verified),
     last_login_at: row.last_login_at,
     created_at: row.created_at,
