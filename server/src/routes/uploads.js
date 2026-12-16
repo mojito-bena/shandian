@@ -3,6 +3,7 @@ import multer from 'multer';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { UPLOADS_DIR } from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import { createRateLimiter } from '../middleware/rateLimit.js';
@@ -230,6 +231,211 @@ router.post('/batch', uploadRateLimiter, upload.array('files', 14), (req, res) =
   res.status(201).json({
     files: verified,
     rejected_count: invalid.length
+  });
+});
+
+// ============================================================================
+// Product Persona / Profile Document Upload & Text Extraction
+// Supports .docx (native ZIP+XML), .txt, .md, .csv, .tsv, .json, .html, .pdf
+// ============================================================================
+const DOC_EXT_RE = /\.(docx|txt|md|markdown|csv|tsv|json|html?|xml|pdf)$/i;
+const docUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 10 * 1024 * 1024,
+    files: 1
+  },
+  fileFilter: (_req, file, cb) => {
+    const extOk = DOC_EXT_RE.test(file.originalname || '');
+    const mime = String(file.mimetype || '').toLowerCase();
+    const mimeOk =
+      mime.startsWith('text/') ||
+      mime === 'application/json' ||
+      mime === 'application/pdf' ||
+      mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    if (extOk || mimeOk) {
+      cb(null, true);
+    } else {
+      cb(new Error('仅支持上传 .docx / .txt / .md / .csv / .json / .pdf 格式的产品画像文档'));
+    }
+  }
+});
+
+function decodeTextBuffer(buf) {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    try {
+      return new TextDecoder('gb18030').decode(buf);
+    } catch {
+      return buf.toString('utf8');
+    }
+  }
+}
+
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, h) => String.fromCharCode(parseInt(h, 16)));
+}
+
+/**
+ * Minimal zero-dependency ZIP central-directory reader to extract word/document.xml from .docx
+ */
+function extractZipEntry(buf, targetName) {
+  // Find End of Central Directory (EOCD) signature 0x06054b50 from end
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, buf.length - 65557);
+  for (let i = buf.length - 22; i >= minOffset; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) return null;
+
+  const cdEntries = buf.readUInt16LE(eocdOffset + 10);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  let ptr = cdOffset;
+
+  for (let i = 0; i < cdEntries && ptr + 46 <= buf.length; i++) {
+    if (buf.readUInt32LE(ptr) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(ptr + 10);
+    const compSize = buf.readUInt32LE(ptr + 20);
+    const nameLen = buf.readUInt16LE(ptr + 28);
+    const extraLen = buf.readUInt16LE(ptr + 30);
+    const commentLen = buf.readUInt16LE(ptr + 32);
+    const localHeaderOffset = buf.readUInt32LE(ptr + 42);
+    const entryName = buf.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8');
+    ptr += 46 + nameLen + extraLen + commentLen;
+
+    if (entryName === targetName) {
+      if (localHeaderOffset + 30 > buf.length) return null;
+      const lhNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+      const lhExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+      const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+      const compressed = buf.subarray(dataStart, dataStart + compSize);
+      if (method === 0) return compressed;
+      if (method === 8) return zlib.inflateRawSync(compressed);
+      return null;
+    }
+  }
+  return null;
+}
+
+function extractDocxText(buf) {
+  const xmlBuf = extractZipEntry(buf, 'word/document.xml');
+  if (!xmlBuf) {
+    throw new Error('未能解析该 .docx 文档结构，请确认为标准 Word (.docx) 文件或另存为 .txt/.md 后上传');
+  }
+  const xml = xmlBuf.toString('utf8');
+  return decodeXmlEntities(
+    xml
+      .replace(/<w:tab\b[^>]*\/>/g, ' ')
+      .replace(/<w:br\b[^>]*\/>/g, '\n')
+      .replace(/<\/w:p>/g, '\n')
+      .replace(/<\/w:tr>/g, '\n')
+      .replace(/<\/w:tc>/g, ' | ')
+      .replace(/<[^>]+>/g, '')
+  );
+}
+
+function extractBasicPdfText(buf) {
+  const chunks = [];
+  const raw = buf.toString('latin1');
+  const streamRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let match;
+  while ((match = streamRe.exec(raw)) !== null) {
+    let streamText = match[1];
+    try {
+      const inflated = zlib.inflateSync(Buffer.from(streamText, 'latin1'));
+      streamText = inflated.toString('utf8');
+    } catch {
+      // uncompressed or non-flate stream
+    }
+    const tjMatches = streamText.match(/\(([^()]*)\)\s*Tj/g) || [];
+    for (const m of tjMatches) {
+      const inner = m.replace(/^\(/, '').replace(/\)\s*Tj$/, '');
+      if (inner.trim()) chunks.push(inner.replace(/\\([()\\])/g, '$1'));
+    }
+  }
+  return chunks.join(' ').trim();
+}
+
+function cleanExtractedText(raw) {
+  return String(raw || '')
+    .replace(/\uFEFF/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+router.post('/document', uploadRateLimiter, docUpload.single('file'), (req, res) => {
+  if (!req.file || !req.file.buffer) {
+    return res.status(400).json({ error: '未收到上传的产品文档' });
+  }
+
+  // Decode UTF-8 original filename safely (multer sometimes decodes non-ASCII filenames as latin1)
+  let filename = req.file.originalname || 'product-profile.txt';
+  try {
+    const fixed = Buffer.from(filename, 'latin1').toString('utf8');
+    if (/[\u4e00-\u9fa5]/.test(fixed) && !/[\u4e00-\u9fa5]/.test(filename)) {
+      filename = fixed;
+    }
+  } catch {
+    // keep original
+  }
+
+  const ext = path.extname(filename).toLowerCase();
+  let extracted = '';
+
+  try {
+    if (ext === '.docx') {
+      extracted = extractDocxText(req.file.buffer);
+    } else if (ext === '.pdf') {
+      extracted = extractBasicPdfText(req.file.buffer);
+      if (!extracted || extracted.length < 10) {
+        return res.status(400).json({
+          error: '该 PDF 可能为扫描图片版或加密字体，暂无法直接提取文字；请另存为 .docx / .txt / .md 文档上传，或直接粘贴产品画像文字'
+        });
+      }
+    } else if (ext === '.html' || ext === '.htm' || ext === '.xml') {
+      extracted = decodeXmlEntities(
+        decodeTextBuffer(req.file.buffer)
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<\/(p|div|li|tr|h[1-6]|br)>/gi, '\n')
+          .replace(/<[^>]+>/g, ' ')
+      );
+    } else {
+      extracted = decodeTextBuffer(req.file.buffer);
+    }
+  } catch (err) {
+    return res.status(400).json({ error: err.message || '产品文档解析失败' });
+  }
+
+  const cleanText = cleanExtractedText(extracted);
+  if (!cleanText) {
+    return res.status(400).json({ error: '未能从该文档中提取到有效文字内容，请检查文档或改用 .docx / .txt 格式' });
+  }
+
+  const MAX_CHARS = 12000;
+  const truncated = cleanText.length > MAX_CHARS;
+  const text = truncated ? cleanText.slice(0, MAX_CHARS) : cleanText;
+
+  res.status(200).json({
+    filename,
+    size: req.file.size,
+    char_count: text.length,
+    truncated,
+    text
   });
 });
 

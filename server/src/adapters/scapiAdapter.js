@@ -83,7 +83,14 @@ export async function submitScapiTask({ job, provider, model, modelConfig = {} }
             return {};
           }
         })()
-      : job.extra_params || {};
+      : { ...(job.extra_params || {}) };
+
+  if (extraParams.last_frame_url) {
+    const resolvedLast = await resolvePublicReferenceUrls([extraParams.last_frame_url]);
+    if (resolvedLast[0]) {
+      extraParams.resolved_last_frame = resolvedLast[0];
+    }
+  }
 
   const payload = spec.buildPayload({
     prompt: job.prompt,
@@ -91,6 +98,8 @@ export async function submitScapiTask({ job, provider, model, modelConfig = {} }
     aspectRatio: job.aspect_ratio,
     resolution: job.resolution || extraParams.resolution,
     outputFormat: job.output_format || extraParams.output_format,
+    duration: job.duration,
+    mode: job.mode,
     referenceUrls: publicReferenceUrls,
     extraParams
   });
@@ -196,10 +205,16 @@ export async function queryScapiTaskStatus({ taskId, provider, model, modelConfi
 /**
  * Step 3: Download the generated image from SCAPI's result URL and persist it locally.
  */
-export async function downloadScapiOutput(remoteUrl, outputFormat = '') {
+export async function downloadScapiOutput(remoteUrl, outputFormat = '', mediaType = 'image') {
   const fmt = String(outputFormat || '').toLowerCase();
-  const fallbackMime =
-    fmt === 'jpeg' || fmt === 'jpg'
+  const isVideo = mediaType === 'video' || fmt === 'mp4' || fmt === 'webm' || fmt === 'mov';
+  const fallbackMime = isVideo
+    ? fmt === 'webm'
+      ? 'video/webm'
+      : fmt === 'mov'
+        ? 'video/quicktime'
+        : 'video/mp4'
+    : fmt === 'jpeg' || fmt === 'jpg'
       ? 'image/jpeg'
       : fmt === 'webp'
         ? 'image/webp'
@@ -209,7 +224,7 @@ export async function downloadScapiOutput(remoteUrl, outputFormat = '') {
             ? 'image/svg+xml'
             : 'image/png';
 
-  const saved = await downloadRemoteMedia(remoteUrl, fallbackMime, 'scapi');
+  const saved = await downloadRemoteMedia(remoteUrl, fallbackMime, isVideo ? 'scapi-vid' : 'scapi');
   return {
     outputUrl: saved.publicUrl,
     remoteOutputUrl: remoteUrl,

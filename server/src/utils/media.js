@@ -56,7 +56,18 @@ export async function downloadRemoteMedia(url, fallbackMime = 'image/png', prefi
     throw new Error(`下载生成结果失败 (${response.status}): ${url}`);
   }
   const contentType = response.headers.get('content-type') || fallbackMime;
-  const mimeType = contentType.split(';')[0].trim().toLowerCase();
+  let mimeType = contentType.split(';')[0].trim().toLowerCase();
+  if (
+    fallbackMime.startsWith('video/') &&
+    (!mimeType.startsWith('video/') || mimeType === 'application/octet-stream' || mimeType === 'binary/octet-stream')
+  ) {
+    mimeType = fallbackMime;
+  } else if (
+    fallbackMime.startsWith('image/') &&
+    (mimeType === 'application/octet-stream' || mimeType === 'binary/octet-stream' || !mimeType)
+  ) {
+    mimeType = fallbackMime;
+  }
   const arrayBuffer = await response.arrayBuffer();
   const buffer = Buffer.from(arrayBuffer);
   return saveBufferToOutputs(buffer, mimeType, prefix);

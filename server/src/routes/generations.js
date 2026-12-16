@@ -18,7 +18,7 @@ import { removeLocalMediaFile } from '../utils/media.js';
 const router = Router();
 router.use(requireAuth);
 
-const ALLOWED_MODES = new Set(['t2i', 'i2i', 'ecom', 'material', 'suite', 't2v', 'i2v']);
+const ALLOWED_MODES = new Set(['t2i', 'i2i', 'ecom', 'material', 'suite', 'aplus', 't2v', 'i2v']);
 const MAX_PROMPT_LENGTH = 6000;
 const MAX_NEG_PROMPT_LENGTH = 2000;
 
@@ -197,8 +197,11 @@ router.post('/', generationRateLimiter, (req, res) => {
   if (!model.is_enabled || !model.provider_enabled) {
     return res.status(400).json({ error: '所选模型或渠道当前已停用' });
   }
-  if ((mode === 'ecom' || mode === 'material' || mode === 'suite') && model.media_type !== 'image') {
+  if ((mode === 'ecom' || mode === 'material' || mode === 'suite' || mode === 'aplus') && model.media_type !== 'image') {
     return res.status(400).json({ error: '当前模式仅支持生图模型' });
+  }
+  if ((mode === 't2v' || mode === 'i2v') && model.media_type !== 'video') {
+    return res.status(400).json({ error: '当前模式仅支持视频生成模型' });
   }
 
   const capabilities = getModelCapabilities(model);
@@ -233,6 +236,9 @@ router.post('/', generationRateLimiter, (req, res) => {
   if (mode === 'suite' && !cleanMainUrl) {
     return res.status(400).json({ error: '一套主图模式请先上传 1 张产品照片' });
   }
+  if (mode === 'aplus' && !cleanMainUrl) {
+    return res.status(400).json({ error: '一套A+模式请先上传 1 张自有产品照片' });
+  }
   if (mode === 'material') {
     if (!cleanMainUrl) {
       return res.status(400).json({ error: '材质替换模式请先上传产品原图（@图1）' });
@@ -242,30 +248,47 @@ router.post('/', generationRateLimiter, (req, res) => {
     }
   }
 
+  const cleanLastFrameUrl =
+    extra_params && typeof extra_params === 'object' && extra_params.last_frame_url
+      ? String(extra_params.last_frame_url).trim()
+      : '';
+  if (cleanLastFrameUrl && !isValidReferenceUrl(cleanLastFrameUrl)) {
+    return res.status(400).json({ error: '尾帧参考图地址无效或不安全，请重新上传图片' });
+  }
+
   // Validate aspect_ratio, resolution, output_format against model capabilities
-  const cleanAspectRatio = String(aspect_ratio || capabilities.defaultAspectRatio || '1:1').trim();
-  if (model.media_type === 'image' && capabilities.aspectRatios?.length && !capabilities.aspectRatios.includes(cleanAspectRatio)) {
+  // Note: 'aplus' mode strictly enforces 21:9 output banner dimensions
+  const cleanAspectRatio =
+    mode === 'aplus' ? '21:9' : String(aspect_ratio || capabilities.defaultAspectRatio || (model.media_type === 'video' ? '16:9' : '1:1')).trim();
+  if (capabilities.aspectRatios?.length && !capabilities.aspectRatios.includes(cleanAspectRatio)) {
     return res.status(400).json({
       error: `当前模型不支持画幅比例「${cleanAspectRatio}」，支持范围：${capabilities.aspectRatios.join(' / ')}`
     });
   }
 
-  const rawRes = String(resolution || capabilities.defaultResolution || '1K').trim().toUpperCase();
-  const normalizedResolution =
-    model.media_type === 'image'
-      ? capabilities.resolutions?.includes(rawRes)
-        ? rawRes
-        : capabilities.defaultResolution || '1K'
-      : '';
+  const rawRes = String(resolution || capabilities.defaultResolution || (model.media_type === 'video' ? '720P' : '1K')).trim();
+  const normalizedResolution = (() => {
+    const allowed = capabilities.resolutions || [];
+    if (allowed.length === 0) return model.media_type === 'video' ? '720P' : '1K';
+    const matched = allowed.find((r) => r.toUpperCase() === rawRes.toUpperCase());
+    return matched || capabilities.defaultResolution || allowed[0];
+  })();
 
-  let rawFmt = String(output_format || capabilities.defaultFormat || 'png').trim().toLowerCase();
+  let rawFmt = String(output_format || capabilities.defaultFormat || (model.media_type === 'video' ? 'mp4' : 'png')).trim().toLowerCase();
   if (rawFmt === 'jpg') rawFmt = 'jpeg';
   const normalizedFormat =
     model.media_type === 'image'
       ? capabilities.formats?.includes(rawFmt)
         ? rawFmt
         : capabilities.defaultFormat || 'png'
-      : '';
+      : 'mp4';
+
+  const effectiveDuration = (() => {
+    if (model.media_type !== 'video') return null;
+    const allowedDurs = Array.isArray(capabilities.durations) && capabilities.durations.length > 0 ? capabilities.durations : [5, 8, 10];
+    const reqDur = Math.round(Number(duration) || capabilities.defaultDuration || allowedDurs[0] || 5);
+    return allowedDurs.includes(reqDur) ? reqDur : capabilities.defaultDuration || allowedDurs[0] || 5;
+  })();
 
   // Idempotency / duplicate submission protection to prevent double billing
   const isAdmin = req.user.role === 'admin';
@@ -332,7 +355,7 @@ router.post('/', generationRateLimiter, (req, res) => {
 
   // Authoritative server-side credit calculation (1 Yuan = 100 Credits)
   // Regular users ('user') MUST have sufficient credits; Admins are exempt from deduction.
-  const quote = calculateGenerationCredits(model, normalizedResolution || '1K', safeCount);
+  const quote = calculateGenerationCredits(model, normalizedResolution || '1K', safeCount, effectiveDuration || 5);
   const perJobCredits = isAdmin ? 0 : quote.unitCredits;
   const totalCreditsRequired = isAdmin ? 0 : quote.totalCredits;
 
@@ -343,7 +366,7 @@ router.post('/', generationRateLimiter, (req, res) => {
         code: 'INSUFFICIENT_CREDITS',
         required_credits: totalCreditsRequired,
         current_credits: currentBalance,
-        error: `积分不足：本次调用 ${model.display_name}${normalizedResolution ? ` (${normalizedResolution})` : ''}${safeCount > 1 ? ` × ${safeCount} 张` : ''} 需要 ${totalCreditsRequired} 积分，当前余额仅剩 ${currentBalance} 积分，请前往个人中心查看或联系管理员充值`
+        error: `积分不足：本次调用 ${model.display_name}${normalizedResolution ? ` (${normalizedResolution})` : ''}${mediaType === 'video' && effectiveDuration ? ` · ${effectiveDuration}秒` : ''}${safeCount > 1 ? ` × ${safeCount} 张` : ''} 需要 ${totalCreditsRequired} 积分，当前余额仅剩 ${currentBalance} 积分，请前往个人中心查看或联系管理员充值`
       });
     }
   }
@@ -353,7 +376,12 @@ router.post('/', generationRateLimiter, (req, res) => {
       ? {
           ...(extra_params.quality ? { quality: String(extra_params.quality) } : {}),
           ...(extra_params.background ? { background: String(extra_params.background) } : {}),
-          ...(extra_params.thinking_level ? { thinking_level: String(extra_params.thinking_level) } : {})
+          ...(extra_params.thinking_level ? { thinking_level: String(extra_params.thinking_level) } : {}),
+          ...(cleanLastFrameUrl ? { last_frame_url: cleanLastFrameUrl } : {}),
+          ...(extra_params.slot_name ? { slot_name: String(extra_params.slot_name).slice(0, 60) } : {}),
+          ...(Number.isFinite(Number(extra_params.slot_index))
+            ? { slot_index: Math.max(1, Math.min(8, Math.round(Number(extra_params.slot_index)))) }
+            : {})
         }
       : {};
 
@@ -427,7 +455,7 @@ router.post('/', generationRateLimiter, (req, res) => {
       normalizedResolution,
       normalizedFormat,
       dims.size,
-      mediaType === 'video' ? Number(duration) || 5 : null,
+      effectiveDuration,
       effectiveSeed,
       cleanSingleRefUrl,
       cleanMainUrl,
@@ -497,7 +525,12 @@ router.post('/:id/retry', generationRateLimiter, (req, res) => {
     `)
     .get(existing.model_id);
 
-  const retryQuote = calculateGenerationCredits(model, existing.resolution || '1K', 1);
+  const retryQuote = calculateGenerationCredits(
+    model,
+    existing.resolution || (existing.media_type === 'video' ? '720P' : '1K'),
+    1,
+    existing.duration || 5
+  );
   const retryCost = isAdmin ? 0 : retryQuote.unitCredits;
 
   if (!isAdmin && retryCost > 0) {

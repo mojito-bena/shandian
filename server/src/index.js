@@ -21,6 +21,7 @@ import stylesRouter from './routes/styles.js';
 import categoriesRouter from './routes/categories.js';
 import creditsRouter from './routes/credits.js';
 import suiteTemplatesRouter from './routes/suiteTemplates.js';
+import assetsRouter from './routes/assets.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -133,6 +134,7 @@ app.use('/api/styles', stylesRouter);
 app.use('/api/categories', categoriesRouter);
 app.use('/api/credits', creditsRouter);
 app.use('/api/suite-templates', suiteTemplatesRouter);
+app.use('/api/assets', assetsRouter);
 
 // Serve built Vue frontend in production if client/dist exists
 const clientDist = path.resolve(__dirname, '../../client/dist');

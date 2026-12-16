@@ -146,12 +146,13 @@ function markJobFailed(jobId, job, errorMessage) {
  */
 async function executeScapiJob(job, provider, model, modelConfig) {
   let taskId = String(job.remote_task_id || '').trim();
+  const isVideo = job.media_type === 'video';
 
   if (!taskId) {
     updateJobProgress(job.id, {
       status: 'running',
       progress: 12,
-      remote_status: '正在向 SCAPI 提交异步生图任务...'
+      remote_status: isVideo ? '正在向 SCAPI 提交异步视频任务...' : '正在向 SCAPI 提交异步生图任务...'
     });
 
     const submitted = await submitScapiTask({ job, provider, model, modelConfig });
@@ -187,8 +188,8 @@ async function executeScapiJob(job, provider, model, modelConfig) {
     });
   }
 
-  const pollIntervalMs = Number(modelConfig.pollIntervalMs) || SCAPI_POLL_INTERVAL_MS;
-  const maxAttempts = Number(modelConfig.maxPollAttempts) || SCAPI_MAX_POLL_ATTEMPTS;
+  const pollIntervalMs = Number(modelConfig.pollIntervalMs) || (isVideo ? 3500 : SCAPI_POLL_INTERVAL_MS);
+  const maxAttempts = Number(modelConfig.maxPollAttempts) || (isVideo ? 260 : SCAPI_MAX_POLL_ATTEMPTS);
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     await sleep(pollIntervalMs);
@@ -204,9 +205,9 @@ async function executeScapiJob(job, provider, model, modelConfig) {
     if (status.state === 'succeeded') {
       updateJobProgress(job.id, {
         progress: 92,
-        remote_status: '云端生图完成，正在下载保存高清图像...'
+        remote_status: isVideo ? '云端视频渲染完成，正在下载保存 MP4...' : '云端生图完成，正在下载保存高清图像...'
       });
-      const saved = await downloadScapiOutput(status.urls[0], job.output_format);
+      const saved = await downloadScapiOutput(status.urls[0], job.output_format, job.media_type);
       return {
         ...saved,
         width: job.width,

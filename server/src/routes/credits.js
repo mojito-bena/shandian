@@ -11,6 +11,7 @@ const MODE_LABELS = {
   ecom: '电商生图',
   material: '材质替换',
   suite: '一套主图',
+  aplus: '一套A+',
   t2v: '文生视频',
   i2v: '图生视频'
 };

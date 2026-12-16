@@ -151,7 +151,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS generations (
     id TEXT PRIMARY KEY,
     batch_id TEXT NOT NULL DEFAULT '',
-    mode TEXT NOT NULL CHECK(mode IN ('t2i', 'i2i', 'ecom', 'material', 'suite', 't2v', 'i2v')),
+    mode TEXT NOT NULL CHECK(mode IN ('t2i', 'i2i', 'ecom', 'material', 'suite', 'aplus', 't2v', 'i2v')),
     media_type TEXT NOT NULL CHECK(media_type IN ('image', 'video')),
     status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued', 'running', 'succeeded', 'failed')),
     progress INTEGER NOT NULL DEFAULT 0,
@@ -264,10 +264,14 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS suite_templates (
     id TEXT PRIMARY KEY,
     user_id TEXT DEFAULT NULL,
+    template_type TEXT NOT NULL DEFAULT 'suite',
     name TEXT NOT NULL,
     badge TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '通用爆款',
+    cover_url TEXT NOT NULL DEFAULT '',
     description TEXT NOT NULL DEFAULT '',
     slots_json TEXT NOT NULL DEFAULT '[]',
+    aplus_slots_json TEXT NOT NULL DEFAULT '[]',
     is_system INTEGER NOT NULL DEFAULT 0,
     sort_order INTEGER NOT NULL DEFAULT 100,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -276,6 +280,21 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_suite_templates_user_id ON suite_templates(user_id);
+
+  CREATE TABLE IF NOT EXISTS asset_items (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '产品素材',
+    image_url TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    default_template_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_asset_items_user_id ON asset_items(user_id, created_at DESC);
 
   CREATE INDEX IF NOT EXISTS idx_credit_tx_user_created ON credit_transactions(user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_credit_tx_user_type ON credit_transactions(user_id, type);
@@ -306,7 +325,8 @@ function migrateSchema() {
     (tableRow?.sql &&
       (!tableRow.sql.includes("'ecom'") ||
         !tableRow.sql.includes("'material'") ||
-        !tableRow.sql.includes("'suite'")));
+        !tableRow.sql.includes("'suite'") ||
+        !tableRow.sql.includes("'aplus'")));
 
   if (needsMigration) {
     db.exec('PRAGMA foreign_keys = OFF;');
@@ -327,11 +347,11 @@ function migrateSchema() {
       const copyCols = targetCols.filter((c) => existingSet.has(c));
 
       db.exec(`
-        CREATE TABLE generations_v3 (
+        CREATE TABLE generations_v4 (
           id TEXT PRIMARY KEY,
           user_id TEXT DEFAULT NULL,
           batch_id TEXT NOT NULL DEFAULT '',
-          mode TEXT NOT NULL CHECK(mode IN ('t2i', 'i2i', 'ecom', 'material', 'suite', 't2v', 'i2v')),
+          mode TEXT NOT NULL CHECK(mode IN ('t2i', 'i2i', 'ecom', 'material', 'suite', 'aplus', 't2v', 'i2v')),
           media_type TEXT NOT NULL CHECK(media_type IN ('image', 'video')),
           status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued', 'running', 'succeeded', 'failed')),
           progress INTEGER NOT NULL DEFAULT 0,
@@ -372,11 +392,11 @@ function migrateSchema() {
           updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
 
-        INSERT INTO generations_v3 (${copyCols.join(', ')})
+        INSERT INTO generations_v4 (${copyCols.join(', ')})
         SELECT ${copyCols.join(', ')} FROM generations;
 
         DROP TABLE generations;
-        ALTER TABLE generations_v3 RENAME TO generations;
+        ALTER TABLE generations_v4 RENAME TO generations;
         CREATE INDEX IF NOT EXISTS idx_generations_created_at ON generations(created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_generations_media_type ON generations(media_type);
         CREATE INDEX IF NOT EXISTS idx_generations_status ON generations(status);
@@ -563,174 +583,487 @@ function migrateSchema() {
     }
   }
 
-  // Seed built-in 8-slot Main Image Suite templates if empty
-  const suiteTplCount = db.prepare('SELECT COUNT(*) AS count FROM suite_templates').get().count;
-  if (suiteTplCount === 0) {
-    const insertSuiteTpl = db.prepare(`
-      INSERT INTO suite_templates (id, user_id, name, badge, description, slots_json, is_system, sort_order)
-      VALUES (?, NULL, ?, ?, ?, ?, 1, ?)
-    `);
+  // Ensure suite_templates has template_type, category, cover_url, and aplus_slots_json columns
+  const suiteTplCols = db.prepare('PRAGMA table_info(suite_templates)').all().map((c) => c.name);
+  if (!suiteTplCols.includes('template_type')) {
+    db.exec("ALTER TABLE suite_templates ADD COLUMN template_type TEXT NOT NULL DEFAULT 'suite';");
+  }
+  if (!suiteTplCols.includes('category')) {
+    db.exec("ALTER TABLE suite_templates ADD COLUMN category TEXT NOT NULL DEFAULT '通用爆款';");
+  }
+  if (!suiteTplCols.includes('cover_url')) {
+    db.exec("ALTER TABLE suite_templates ADD COLUMN cover_url TEXT NOT NULL DEFAULT '';");
+  }
+  if (!suiteTplCols.includes('aplus_slots_json')) {
+    db.exec("ALTER TABLE suite_templates ADD COLUMN aplus_slots_json TEXT NOT NULL DEFAULT '[]';");
+  }
 
-    const defaultSuiteTemplates = [
-      {
-        id: 'suite-tpl-amazon-8',
-        name: '亚马逊全套 8 张主附图模板',
-        badge: '官方推荐',
-        description: '覆盖纯白主图、核心卖点、生活场景、工艺细节、尺寸参数、多角度、使用对比与品牌氛围完整 8 图体系',
-        sort_order: 1,
-        slots: [
-          {
-            name: '主图 · 纯白棚拍',
-            prompt:
-              '以参考图中的产品为唯一主体，保持产品造型、颜色、比例与全部细节完全一致，制作一张符合亚马逊标准的纯白背景(#FFFFFF)高清商业棚拍主图，产品居中占画面约85%，柔和自然底部阴影，光线通透有立体质感，无任何文字水印。'
-          },
-          {
-            name: '附图1 · 核心卖点信息图',
-            prompt:
-              '以参考图中的产品为主体，保持产品原始外观不变，制作一张高转化亚马逊电商卖点信息图，干净高级浅灰白背景，搭配3-4个简洁英文核心卖点图标与精炼标题排版，构图平衡清晰，商业广告级质感。'
-          },
-          {
-            name: '附图2 · 生活使用场景',
-            prompt:
-              '将参考图中的产品自然融入欧美现代明亮家居生活使用场景中，真实自然阳光透过窗户洒在产品表面，保持产品原始结构、比例与材质细节完全不变，营造温馨高级的日常使用氛围，商业摄影景深。'
-          },
-          {
-            name: '附图3 · 材质与工艺细节特写',
-            prompt:
-              '基于参考图中的产品，制作一张产品局部工艺与材质细节微距特写图，突出表面肌理、边缘做工、接缝结构与细腻光泽，画面配有1-2个简洁放大细节圆框标注，整体呈现高端品质感。'
-          },
-          {
-            name: '附图4 · 尺寸规格标注图',
-            prompt:
-              '以参考图中的产品为主体，正面清晰摆放在极简浅色商业棚拍背景中，制作一张亚马逊规范尺寸参数图，搭配清晰简洁的辅助测量线条与留白比例标注区域，产品结构与比例100%忠实原图。'
-          },
-          {
-            name: '附图5 · 多角度展示图',
-            prompt:
-              '严格保持参考图产品的造型、配色与全部部件一致，生成一张商业棚拍三视角/45度立体展示图，展现产品侧面与背面轮廓层次，干净明亮渐变背景，专业影棚轮廓光勾勒质感。'
-          },
-          {
-            name: '附图6 · 场景搭配与户外氛围',
-            prompt:
-              '将参考图中的产品自然摆放在精致现代室内或庭院休闲空间中，周围搭配协调的绿植、木质或石材装饰元素，光线通透柔和，突出产品百搭设计与高颜值视觉吸引力，保持产品主体完全一致。'
-          },
-          {
-            name: '附图7 · 品牌海报氛围主视觉',
-            prompt:
-              '以参考图中的产品为视觉焦点，打造一张高级轻奢电商旗舰品牌主视觉海报，精致台面与戏剧化高级光影层次，柔和景深背景，留出顶部简洁英文品牌口号排版空间，高级商业广告摄影质感。'
-          }
-        ]
-      },
-      {
-        id: 'suite-tpl-lifestyle-warm',
-        name: '温馨家居生活氛围套图',
-        badge: '家居爆款',
-        description: '主打欧美自然光家居与庭院生活感，柔和暖色调统一全套 8 张主附图视觉调性',
-        sort_order: 2,
-        slots: [
-          {
-            name: '主图 · 暖光纯白主图',
-            prompt:
-              '严格保留参考图产品的完整外形与颜色，纯白背景高质感商业主图，自然柔和棚拍光影与淡淡投影，清晰利落，适合家居类目高点击主图。'
-          },
-          {
-            name: '附图1 · 客厅自然光场景',
-            prompt:
-              '将参考图产品放置在欧美原木风温馨客厅中，午后暖阳透过白纱窗帘照亮产品，搭配亚麻地毯与绿植，保持产品原貌不变，真实杂志级家居摄影。'
-          },
-          {
-            name: '附图2 · 卖点拆解图',
-            prompt:
-              '保持参考图产品原貌，在米白暖灰背景中设计温馨杂志风卖点介绍图，搭配3组极简线条图标与英文卖点短句，配色柔和协调高级。'
-          },
-          {
-            name: '附图3 · 局部质感特写',
-            prompt:
-              '对参考图产品的核心材质与触感细节进行近距离特写拍摄，暖调侧逆光勾勒细腻纹理与扎实做工，浅景深凸显品质细节。'
-          },
-          {
-            name: '附图4 · 空间尺寸示意',
-            prompt:
-              '以参考图产品为中心，摆放在清爽米色墙面前的极简空间中，搭配干净利落的线条尺寸标注布局，直观展现体量与比例。'
-          },
-          {
-            name: '附图5 · 庭院/阳台休闲场景',
-            prompt:
-              '将参考图产品融入阳光明媚的欧美庭院或露台休闲角落，周围有温暖木地板与绿植点缀，画面松弛惬意，产品结构完全一致。'
-          },
-          {
-            name: '附图6 · 搭配组合展示',
-            prompt:
-              '围绕参考图产品打造精致的家居软装搭配场景，柔和暖光、自然阴影与协调的抱枕/茶几/绿植陪衬，凸显产品的空间融入度。'
-          },
-          {
-            name: '附图7 · 品牌生活美学收尾图',
-            prompt:
-              '以参考图产品为主角，暖金黄昏室内灯光氛围，呈现高端温馨家居品牌广告大片感，构图克制有留白，质感真实自然。'
-          }
-        ]
-      },
-      {
-        id: 'suite-tpl-tech-minimal',
-        name: '3C 极简科技风套图',
-        badge: '科技极简',
-        description: '冷灰纯白与金属光影基调，适合数码、小家电与现代工业设计类产品 8 张套图',
-        sort_order: 3,
-        slots: [
-          {
-            name: '主图 · 极简纯白主图',
-            prompt:
-              '严格锁定参考图产品的外观、结构与表面材质，纯白背景高精度工业级商业棚拍主图，锐利清晰的轮廓高光与克制底部阴影，苹果风极简质感。'
-          },
-          {
-            name: '附图1 · 核心性能参数图',
-            prompt:
-              '以参考图产品为核心，浅冷灰渐变极简科技风背景，搭配清晰模块化英文性能卖点卡片与图标，现代网格排版，锐利精准。'
-          },
-          {
-            name: '附图2 · 现代桌面办公场景',
-            prompt:
-              '将参考图产品摆放在极简现代设计师工作台或科技桌面场景中，利落柔和漫反射光线，干净高级冷暖对比，产品外观100%忠实原图。'
-          },
-          {
-            name: '附图3 · 精密细节与接口特写',
-            prompt:
-              '近距离微距展示参考图产品的精密工业设计、表面磨砂/金属质感与边缘倒角工艺，影棚轮廓光突出高级材质表现力。'
-          },
-          {
-            name: '附图4 · 尺寸与便携示意',
-            prompt:
-              '参考图产品正面居中呈现于极简冷灰背景，搭配精密工程感线条尺寸标注，直观传达紧凑比例与人体工学设计。'
-          },
-          {
-            name: '附图5 · 暗调质感高光大片',
-            prompt:
-              '将参考图产品置于深灰曜石质感台面上，精准顶光与柔和边缘轮廓光勾勒产品立体线条，极具科技旗舰质感，不改变产品原有颜色与造型。'
-          },
-          {
-            name: '附图6 · 多场景适用展示',
-            prompt:
-              '以干净现代的分屏或组合构图展示参考图产品在居家、办公、出行等多场景下的优雅实用表现，保持产品外观高度统一。'
-          },
-          {
-            name: '附图7 · 极简品牌视觉海报',
-            prompt:
-              '以参考图产品为绝对主角，打造极简工业风旗舰品牌海报，干净建筑感几何光影背景，高级克制构图，呈现国际一线品牌视觉水准。'
-          }
-        ]
-      }
-    ];
-
-    for (const tpl of defaultSuiteTemplates) {
-      insertSuiteTpl.run(
-        tpl.id,
-        tpl.name,
-        tpl.badge,
-        tpl.description,
-        JSON.stringify(tpl.slots),
-        tpl.sort_order
-      );
+  // Seed / backfill built-in Main Image Suite & 21:9 A+ templates
+  const defaultAplusGeneral = [
+    {
+      name: 'A+模块1 · 品牌旗舰头图横幅',
+      prompt:
+        '21:9超宽亚马逊高级A+品牌头图横幅。以参考图中的产品为核心视觉焦点置于黄金分割位，保持产品外观、颜色、结构100%忠实原图，左侧或右侧留出大气简洁的英文品牌主张与副标题视觉空间，电影级商业光影与高级质感背景。'
+    },
+    {
+      name: 'A+模块2 · 四大核心卖点总览横幅',
+      prompt:
+        '21:9超宽亚马逊A+卖点总览模块。左侧高清展示参考图产品主体（保持原貌不变），右侧采用4列现代极简信息卡片排版，搭配精致线性图标与简短英文核心卖点标题，版式整洁对称，高转化商业详情页设计。'
+    },
+    {
+      name: 'A+模块3 · 沉浸式生活使用场景横幅',
+      prompt:
+        '21:9超宽电影感生活场景A+横幅。将参考图中的产品自然融入真实欧美高端现代生活空间中，温暖自然阳光与细腻环境景深，展现产品在实际使用中的高级氛围与空间美感，产品细节与比例完全不变。'
+    },
+    {
+      name: 'A+模块4 · 匠心材质与精密工艺横幅',
+      prompt:
+        '21:9超宽亚马逊A+工艺细节拆解横幅。以参考图产品为基准，采用左大图+右双微距特写分栏构图，突出产品的核心材质肌理、边缘倒角与严丝合缝的做工细节，搭配极简英文工艺说明排版。'
+    },
+    {
+      name: 'A+模块5 · 升级对比与优势解析横幅',
+      prompt:
+        '21:9超宽亚马逊A+优势对比横幅。画面凸显参考图产品的核心设计优势（保持产品外观完全一致），采用清爽直观的左右视觉对比或优势高亮指示线布局，传达更高品质、更人性化的产品体验。'
+    },
+    {
+      name: 'A+模块6 · 多场景全天候适用横幅',
+      prompt:
+        '21:9超宽三联画风格亚马逊A+多场景横幅。在同一超宽画幅中以干净现代的三分屏构图展示参考图产品在三种不同日常场景下的协调表现，色调统一高级，产品主体保持一致。'
+    },
+    {
+      name: 'A+模块7 · 尺寸规格与包装清单横幅',
+      prompt:
+        '21:9超宽亚马逊A+参数规格横幅。左侧为参考图产品的干净正面立体棚拍图并附清晰几何尺寸引导线，右侧为极简现代的参数规格表格区与配件清单视觉留白，专业严谨的商业工业设计感。'
+    },
+    {
+      name: 'A+模块8 · 品牌理念与品质承诺收尾横幅',
+      prompt:
+        '21:9超宽亚马逊A+品牌故事收尾横幅。参考图产品优雅陈列于质感展台之上，柔和高级轮廓光与舒展留白空间，搭配简洁英文品质承诺徽章与品牌格调排版，营造值得信赖的国际品牌形象。'
     }
+  ];
+
+  const defaultSuiteTemplates = [
+    {
+      id: 'suite-tpl-amazon-8',
+      name: '亚马逊全套 8 张主附图 + A+ 旗舰模板',
+      badge: '官方推荐',
+      category: '通用爆款',
+      description: '同时包含 8 张高转化主附图与 8 个 21:9 亚马逊高级 A+ 横幅模块，一键覆盖完整 Listing 视觉体系',
+      sort_order: 1,
+      slots: [
+        {
+          name: '主图 · 纯白棚拍',
+          prompt:
+            '以参考图中的产品为唯一主体，保持产品造型、颜色、比例与全部细节完全一致，制作一张符合亚马逊标准的纯白背景(#FFFFFF)高清商业棚拍主图，产品居中占画面约85%，柔和自然底部阴影，光线通透有立体质感，无任何文字水印。'
+        },
+        {
+          name: '附图1 · 核心卖点信息图',
+          prompt:
+            '以参考图中的产品为主体，保持产品原始外观不变，制作一张高转化亚马逊电商卖点信息图，干净高级浅灰白背景，搭配3-4个简洁英文核心卖点图标与精炼标题排版，构图平衡清晰，商业广告级质感。'
+        },
+        {
+          name: '附图2 · 生活使用场景',
+          prompt:
+            '将参考图中的产品自然融入欧美现代明亮家居生活使用场景中，真实自然阳光透过窗户洒在产品表面，保持产品原始结构、比例与材质细节完全不变，营造温馨高级的日常使用氛围，商业摄影景深。'
+        },
+        {
+          name: '附图3 · 材质与工艺细节特写',
+          prompt:
+            '基于参考图中的产品，制作一张产品局部工艺与材质细节微距特写图，突出表面肌理、边缘做工、接缝结构与细腻光泽，画面配有1-2个简洁放大细节圆框标注，整体呈现高端品质感。'
+        },
+        {
+          name: '附图4 · 尺寸规格标注图',
+          prompt:
+            '以参考图中的产品为主体，正面清晰摆放在极简浅色商业棚拍背景中，制作一张亚马逊规范尺寸参数图，搭配清晰简洁的辅助测量线条与留白比例标注区域，产品结构与比例100%忠实原图。'
+        },
+        {
+          name: '附图5 · 多角度展示图',
+          prompt:
+            '严格保持参考图产品的造型、配色与全部部件一致，生成一张商业棚拍三视角/45度立体展示图，展现产品侧面与背面轮廓层次，干净明亮渐变背景，专业影棚轮廓光勾勒质感。'
+        },
+        {
+          name: '附图6 · 场景搭配与户外氛围',
+          prompt:
+            '将参考图中的产品自然摆放在精致现代室内或庭院休闲空间中，周围搭配协调的绿植、木质或石材装饰元素，光线通透柔和，突出产品百搭设计与高颜值视觉吸引力，保持产品主体完全一致。'
+        },
+        {
+          name: '附图7 · 品牌海报氛围主视觉',
+          prompt:
+            '以参考图中的产品为视觉焦点，打造一张高级轻奢电商旗舰品牌主视觉海报，精致台面与戏剧化高级光影层次，柔和景深背景，留出顶部简洁英文品牌口号排版空间，高级商业广告摄影质感。'
+        }
+      ],
+      aplus_slots: defaultAplusGeneral
+    },
+    {
+      id: 'suite-tpl-lifestyle-warm',
+      name: '温馨家居生活氛围全套素材',
+      badge: '家居爆款',
+      category: '家居生活',
+      description: '主打欧美自然光原木与亚麻温馨调性，配套 8 张家居主附图 + 8 张 21:9 杂志风 A+ 生活横幅',
+      sort_order: 2,
+      slots: [
+        {
+          name: '主图 · 暖光纯白主图',
+          prompt:
+            '严格保留参考图产品的完整外形与颜色，纯白背景高质感商业主图，自然柔和棚拍光影与淡淡投影，清晰利落，适合家居类目高点击主图。'
+        },
+        {
+          name: '附图1 · 客厅自然光场景',
+          prompt:
+            '将参考图产品放置在欧美原木风温馨客厅中，午后暖阳透过白纱窗帘照亮产品，搭配亚麻地毯与绿植，保持产品原貌不变，真实杂志级家居摄影。'
+        },
+        {
+          name: '附图2 · 卖点拆解图',
+          prompt:
+            '保持参考图产品原貌，在米白暖灰背景中设计温馨杂志风卖点介绍图，搭配3组极简线条图标与英文卖点短句，配色柔和协调高级。'
+        },
+        {
+          name: '附图3 · 局部质感特写',
+          prompt:
+            '对参考图产品的核心材质与触感细节进行近距离特写拍摄，暖调侧逆光勾勒细腻纹理与扎实做工，浅景深凸显品质细节。'
+        },
+        {
+          name: '附图4 · 空间尺寸示意',
+          prompt:
+            '以参考图产品为中心，摆放在清爽米色墙面前的极简空间中，搭配干净利落的线条尺寸标注布局，直观展现体量与比例。'
+        },
+        {
+          name: '附图5 · 庭院/阳台休闲场景',
+          prompt:
+            '将参考图产品融入阳光明媚的欧美庭院或露台休闲角落，周围有温暖木地板与绿植点缀，画面松弛惬意，产品结构完全一致。'
+        },
+        {
+          name: '附图6 · 搭配组合展示',
+          prompt:
+            '围绕参考图产品打造精致的家居软装搭配场景，柔和暖光、自然阴影与协调的抱枕/茶几/绿植陪衬，凸显产品的空间融入度。'
+        },
+        {
+          name: '附图7 · 品牌生活美学收尾图',
+          prompt:
+            '以参考图产品为主角，暖金黄昏室内灯光氛围，呈现高端温馨家居品牌广告大片感，构图克制有留白，质感真实自然。'
+        }
+      ],
+      aplus_slots: [
+        {
+          name: 'A+模块1 · 北欧暖阳家居旗舰横幅',
+          prompt: '21:9超宽家居品牌A+头图横幅。参考图产品置于阳光洒满的欧美原木客厅中心（产品外观100%忠实原图），亚麻窗帘与绿植柔和虚化，右侧预留温暖优雅的英文家居美学标题排版区。'
+        },
+        {
+          name: 'A+模块2 · 舒适体验四大亮点横幅',
+          prompt: '21:9超宽米白暖灰杂志风A+信息横幅。左侧展示参考图产品高清主体，右侧排列4个温馨家居卖点圆角卡片与极简英文短句，色调柔和治愈。'
+        },
+        {
+          name: 'A+模块3 · 午后家庭休闲全景横幅',
+          prompt: '21:9超宽电影宽银幕家居生活场景图。将参考图产品自然融入宽敞通透的现代美式起居室中，自然采光丰富，展现温馨惬意的居家生活方式。'
+        },
+        {
+          name: 'A+模块4 · 亲肤环保材质特写横幅',
+          prompt: '21:9超宽材质细节A+横幅。近景与微距双视角呈现参考图产品的表面肌理、环保用料与精细缝线/边角工艺，暖光勾勒真实触感。'
+        },
+        {
+          name: 'A+模块5 · 客厅/卧室/阳台三场景横幅',
+          prompt: '21:9超宽三分屏家居A+横幅。并列展示参考图产品在客厅、卧室、阳光露台三个空间的百搭效果，光线温暖统一，产品造型完全一致。'
+        },
+        {
+          name: 'A+模块6 · 人性化结构设计解析横幅',
+          prompt: '21:9超宽结构亮点A+横幅。以清爽奶油白空间为背景展示参考图产品，配合细腻柔和的指示线标注产品的稳固支撑与贴心细节设计。'
+        },
+        {
+          name: 'A+模块7 · 居家空间尺寸对照横幅',
+          prompt: '21:9超宽尺寸规格A+横幅。左侧为参考图产品正面标准视角与简洁尺寸线，右侧为清爽的规格参数信息排版区，一目了然。'
+        },
+        {
+          name: 'A+模块8 · 温暖家装品牌故事收尾横幅',
+          prompt: '21:9超宽暖调黄昏居家氛围A+收尾大片。参考图产品在柔和室内暖灯下静谧呈现，高级留白与品牌承诺徽章质感。'
+        }
+      ]
+    },
+    {
+      id: 'suite-tpl-tech-minimal',
+      name: '3C 极简科技风全套素材',
+      badge: '科技极简',
+      category: '3C数码',
+      description: '冷灰纯白与暗夜钛金光影，适合数码电子、桌面外设、智能小家电的主图与 21:9 科技感 A+',
+      sort_order: 3,
+      slots: [
+        {
+          name: '主图 · 极简纯白主图',
+          prompt:
+            '严格锁定参考图产品的外观、结构与表面材质，纯白背景高精度工业级商业棚拍主图，锐利清晰的轮廓高光与克制底部阴影，苹果风极简质感。'
+        },
+        {
+          name: '附图1 · 核心性能参数图',
+          prompt:
+            '以参考图产品为核心，浅冷灰渐变极简科技风背景，搭配清晰模块化英文性能卖点卡片与图标，现代网格排版，锐利精准。'
+        },
+        {
+          name: '附图2 · 现代桌面办公场景',
+          prompt:
+            '将参考图产品摆放在极简现代设计师工作台或科技桌面场景中，利落柔和漫反射光线，干净高级冷暖对比，产品外观100%忠实原图。'
+        },
+        {
+          name: '附图3 · 精密细节与接口特写',
+          prompt:
+            '近距离微距展示参考图产品的精密工业设计、表面磨砂/金属质感与边缘倒角工艺，影棚轮廓光突出高级材质表现力。'
+        },
+        {
+          name: '附图4 · 尺寸与便携示意',
+          prompt:
+            '参考图产品正面居中呈现于极简冷灰背景，搭配精密工程感线条尺寸标注，直观传达紧凑比例与人体工学设计。'
+        },
+        {
+          name: '附图5 · 暗调质感高光大片',
+          prompt:
+            '将参考图产品置于深灰曜石质感台面上，精准顶光与柔和边缘轮廓光勾勒产品立体线条，极具科技旗舰质感，不改变产品原有颜色与造型。'
+        },
+        {
+          name: '附图6 · 多场景适用展示',
+          prompt:
+            '以干净现代的分屏或组合构图展示参考图产品在居家、办公、出行等多场景下的优雅实用表现，保持产品外观高度统一。'
+        },
+        {
+          name: '附图7 · 极简品牌视觉海报',
+          prompt:
+            '以参考图产品为绝对主角，打造极简工业风旗舰品牌海报，干净建筑感几何光影背景，高级克制构图，呈现国际一线品牌视觉水准。'
+        }
+      ],
+      aplus_slots: [
+        {
+          name: 'A+模块1 · 旗舰科技发布会级头图横幅',
+          prompt: '21:9超宽科技旗舰A+头图横幅。参考图产品悬浮或陈列于暗夜钛金极简几何台面，冷白边缘轮廓光精准勾勒机身线条（保持产品外观100%不变），留出左侧极简英文Slogan排版位。'
+        },
+        {
+          name: 'A+模块2 · 核心技术Bento网格横幅',
+          prompt: '21:9超宽苹果风Bento网格科技A+横幅。中心或左侧高清展示参考图产品，周围模块化排布4项核心性能参数卡片与精密图标，冷灰纯白现代工业排版。'
+        },
+        {
+          name: 'A+模块3 · 极简现代桌面工作流横幅',
+          prompt: '21:9超宽桌面美学A+横幅。将参考图产品自然摆放在极简设计师桌搭空间中，柔和漫射自然光与整洁桌面配件，凸显高效科技生活方式。'
+        },
+        {
+          name: 'A+模块4 · 工业级机身工艺微距横幅',
+          prompt: '21:9超宽精密工艺A+横幅。近距离特写参考图产品的金属/磨砂表面纹理、按键接口与CNC级利落边角，光影锐利高级。'
+        },
+        {
+          name: 'A+模块5 · 性能效率代际升级对比横幅',
+          prompt: '21:9超宽科技性能升级A+横幅。以参考图产品为主体，搭配干净的科技感蓝青光效数据流视觉元素与简洁优势对比模块，科技感十足但克制不浮夸。'
+        },
+        {
+          name: 'A+模块6 · 办公/居家/差旅全场景横幅',
+          prompt: '21:9超宽三分屏科技场景A+横幅。展示参考图产品在现代办公室、居家书房与移动差旅三种场景下的便捷使用体验，产品外观严格统一。'
+        },
+        {
+          name: 'A+模块7 · 工程级尺寸规格与清单横幅',
+          prompt: '21:9超宽工程制图风A+参数横幅。左侧为参考图产品高清正侧视图与精准尺寸标线，右侧为极简冷灰技术规格参数栏。'
+        },
+        {
+          name: 'A+模块8 · 极简科技品牌宣言收尾横幅',
+          prompt: '21:9超宽极简纯白/银灰建筑光影A+收尾横幅。参考图产品静置中央，纯粹干净的高级工业美学构图与品牌品质保障标识。'
+        }
+      ]
+    },
+    {
+      id: 'suite-tpl-beauty-luxury',
+      name: '美妆个护水润高奢全套素材',
+      badge: '高颜美妆',
+      category: '美妆个护',
+      description: '水波光影、大理石与植萃纯净质感，适用于护肤美妆、香氛洗护与健康个护类目主图及 21:9 A+',
+      sort_order: 4,
+      slots: [
+        {
+          name: '主图 · 纯白高透商业主图',
+          prompt: '严格保持参考图产品瓶身/外观、标签结构与配色完全一致，纯白背景高透商业美妆棚拍主图，瓶身光泽通透细腻，轻柔底部倒影。'
+        },
+        {
+          name: '附图1 · 核心成分与功效信息图',
+          prompt: '参考图产品居中陈列于清透水润浅香槟色背景，周围点缀纯净水珠或柔和植萃视觉元素，搭配3个优雅英文核心功效图标排版。'
+        },
+        {
+          name: '附图2 · 阳光浴室洗漱台场景',
+          prompt: '将参考图产品放置在晨光通透的白色大理石浴室洗漱台上，柔和阳光与水波折射光斑，干净高级SPA级护肤氛围，产品外观不变。'
+        },
+        {
+          name: '附图3 · 质地与瓶身细节特写',
+          prompt: '微距特写参考图产品的精致外观材质与旁侧丝滑水润质地一抹展示，晶莹光影凸显高奢护肤品质。'
+        },
+        {
+          name: '附图4 · 容量规格与便携展示',
+          prompt: '参考图产品摆放在极简奶油白石材台面上，搭配优雅纤细线条标注尺寸与容量视觉区域，清爽极简。'
+        },
+        {
+          name: '附图5 · 水波光影艺术大片',
+          prompt: '参考图产品置于清澈浅水面微澜之上，阳光穿透水面形成灵动波光倒影，高级香氛护肤杂志广告质感，保持产品原貌。'
+        },
+        {
+          name: '附图6 · 日常早晚护理搭配场景',
+          prompt: '打造精致梳妆台日常护理氛围，参考图产品搭配干净棉柔巾与极简玻璃器皿，柔和暖白光线，温馨优雅。'
+        },
+        {
+          name: '附图7 · 轻奢美妆旗舰主视觉',
+          prompt: '以参考图产品为绝对焦点，丝绸质感背景褶皱与柔和戏剧高光，国际一线美妆大牌旗舰海报视觉。'
+        }
+      ],
+      aplus_slots: [
+        {
+          name: 'A+模块1 · 丝绸水光旗舰品牌头图横幅',
+          prompt: '21:9超宽美妆高奢A+头图横幅。参考图产品置于温润大理石与柔滑丝绸光影背景中（外观100%忠实原图），灵动水光折射，预留优雅英文主标题排版空间。'
+        },
+        {
+          name: 'A+模块2 · 核心植萃/科技成分解析横幅',
+          prompt: '21:9超宽纯净实验室风美妆A+横幅。左侧展示参考图产品主体，右侧以晶莹水滴与4列极简英文成分功效模块清晰排版。'
+        },
+        {
+          name: 'A+模块3 · 晨光SPA级洗漱台氛围横幅',
+          prompt: '21:9超宽电影感浴室护肤场景A+横幅。参考图产品摆放在阳光明媚的轻奢大理石台面，营造放松愉悦的日常护理仪式感。'
+        },
+        {
+          name: 'A+模块4 · 细腻质地与包装工艺特写横幅',
+          prompt: '21:9超宽微距质感A+横幅。特写参考图产品精致外观细节与清透柔和的质地纹理艺术背景，光线通透纯净。'
+        },
+        {
+          name: 'A+模块5 · 使用步骤与护理周期横幅',
+          prompt: '21:9超宽清爽护肤流程A+横幅。以参考图产品为核心，搭配干净现代的3步使用指引模块化视觉布局，色调柔美高级。'
+        },
+        {
+          name: 'A+模块6 · 多肤质/四季全场景适用横幅',
+          prompt: '21:9超宽美妆多场景A+横幅。展现参考图产品在晨间唤醒、夜间修护与差旅随行中的精致陪伴，产品保持完全一致。'
+        },
+        {
+          name: 'A+模块7 · 产品规格参数与安心承诺横幅',
+          prompt: '21:9超宽极简美妆参数A+横幅。左侧为参考图产品高清立体棚拍，右侧为纯净温和配方承诺图标与规格留白区。'
+        },
+        {
+          name: 'A+模块8 · 水韵高奢品牌美学收尾横幅',
+          prompt: '21:9超宽水波微澜光影A+收尾大片。参考图产品倒映于清澈浅水光影中，极简高级留白与品牌美学格调。'
+        }
+      ]
+    },
+    {
+      id: 'suite-tpl-outdoor-pro',
+      name: '户外运动探险自然大片素材',
+      badge: '户外爆款',
+      category: '户外运动',
+      description: '阳光山野、露营草地与硬核耐用质感，适用于户外装备、运动水具、车载与庭院工具主图及 21:9 A+',
+      sort_order: 5,
+      slots: [
+        {
+          name: '主图 · 纯白锐利户外棚拍',
+          prompt: '严格保持参考图产品外观、结构与颜色一致，纯白背景高对比度商业棚拍主图，清晰展现扎实耐用的户外装备材质细节。'
+        },
+        {
+          name: '附图1 · 硬核防护与核心卖点图',
+          prompt: '以参考图产品为主体，清爽浅岩灰背景，搭配4个硬朗现代的英文户外性能卖点图标模块排版，专业运动品牌风。'
+        },
+        {
+          name: '附图2 · 阳光山野露营实景图',
+          prompt: '将参考图产品自然放置在阳光灿烂的森林草地露营木桌或岩石上，远景雪山松林自然虚化，真实户外探险摄影大片感，产品原貌不变。'
+        },
+        {
+          name: '附图3 · 耐用材质与防水耐磨特写',
+          prompt: '微距特写参考图产品的坚固材质、卡扣/接缝工艺细节，表面点缀细微清爽水珠展现全天候耐用质感。'
+        },
+        {
+          name: '附图4 · 尺寸容量与便携标注图',
+          prompt: '参考图产品正面摆放在干净浅色棚拍背景中，搭配利落现代的工程尺寸标线与容量示意留白区。'
+        },
+        {
+          name: '附图5 · 多角度立体结构展示',
+          prompt: '45度立体商业棚拍视角展示参考图产品的结构层次与人体工学细节，专业轮廓光凸显硬朗质感，产品与原图完全一致。'
+        },
+        {
+          name: '附图6 · 徒步/自驾/庭院多场景',
+          prompt: '将参考图产品融入金秋阳光自驾露营后备箱或户外野餐场景中，色彩明快自然，充满活力与探索感。'
+        },
+        {
+          name: '附图7 · 户外品牌探险精神海报',
+          prompt: '以参考图产品为视觉英雄主角，晨曦金色山野自然岩石台面与史诗级逆光氛围，国际户外大牌旗舰海报质感。'
+        }
+      ],
+      aplus_slots: [
+        {
+          name: 'A+模块1 · 史诗山野晨曦品牌头图横幅',
+          prompt: '21:9超宽电影宽银幕户外A+头图横幅。参考图产品稳固置于金色晨光下的山野岩石台面（产品外观100%忠实原图），壮阔山林云海浅景深背景，留出大气英文探险口号位。'
+        },
+        {
+          name: 'A+模块2 · 全天候硬核性能四宫格横幅',
+          prompt: '21:9超宽专业户外性能A+横幅。左侧高清展示参考图产品主体，右侧排布4项硬朗现代的性能卖点信息模块与线性图标。'
+        },
+        {
+          name: 'A+模块3 · 森林湖畔露营生活全景横幅',
+          prompt: '21:9超宽户外露营实景A+横幅。将参考图产品自然融入阳光通透的湖畔草地露营场景中，色彩自然鲜活，真实商业户外摄影。'
+        },
+        {
+          name: 'A+模块4 · 强悍材质与防护工艺微距横幅',
+          prompt: '21:9超宽户外工艺细节A+横幅。双微距分栏展示参考图产品的耐磨表面结构、精密连接处与全天候可靠做工。'
+        },
+        {
+          name: 'A+模块5 · 便携收纳与人性化设计横幅',
+          prompt: '21:9超宽结构优势A+横幅。清爽岩白棚拍背景下展示参考图产品，搭配清晰简洁的功能指示线展现人体工学与便携优势。'
+        },
+        {
+          name: 'A+模块6 · 露营/徒步/自驾三大场景横幅',
+          prompt: '21:9超宽三分屏户外场景A+横幅。并列呈现参考图产品在山野徒步、周末露营与自驾旅行中的多用途表现，产品造型严格一致。'
+        },
+        {
+          name: 'A+模块7 · 装备规格尺寸与配置清单横幅',
+          prompt: '21:9超宽户外装备规格A+横幅。左侧为参考图产品标准正面图与尺寸引导线，右侧为专业清爽的规格参数表留白区。'
+        },
+        {
+          name: 'A+模块8 · 探索自然品牌精神收尾横幅',
+          prompt: '21:9超宽日落余晖户外品牌A+收尾横幅。参考图产品剪影与金色轮廓光交织，传递自由可靠的户外品牌格调。'
+        }
+      ]
+    }
+  ];
+
+  const upsertSystemSuiteTpl = db.prepare(`
+    INSERT OR IGNORE INTO suite_templates (
+      id, user_id, template_type, name, badge, category, cover_url, description, slots_json, aplus_slots_json, is_system, sort_order
+    )
+    VALUES (?, NULL, ?, ?, ?, ?, '', ?, ?, ?, 1, ?)
+  `);
+  const syncSystemSuiteTpl = db.prepare(`
+    UPDATE suite_templates
+    SET template_type = ?,
+        category = CASE WHEN category = '' OR category = '通用爆款' OR category IS NULL THEN ? ELSE category END
+    WHERE id = ? AND is_system = 1
+  `);
+
+  for (const tpl of defaultSuiteTemplates) {
+    // 1. Dedicated Main Image Suite Template (template_type = 'suite')
+    const mainName = tpl.name
+      .replace(/\s*\+\s*A\+\s*旗舰模板$/, '')
+      .replace(/全套素材$/, '主图模板');
+    const mainDesc = `【主图模板 · 8 窗口 1:1】${tpl.description.replace(/，?同时包含.*$|，?配套.*A\+.*$|的主图与.*$/, '')}`;
+    upsertSystemSuiteTpl.run(
+      tpl.id,
+      'suite',
+      mainName,
+      tpl.badge,
+      tpl.category,
+      mainDesc,
+      JSON.stringify(tpl.slots),
+      '[]',
+      tpl.sort_order
+    );
+    syncSystemSuiteTpl.run('suite', tpl.category, tpl.id);
+
+    // 2. Dedicated Separate A+ 21:9 Template (template_type = 'aplus')
+    const aplusId = tpl.id.replace(/^suite-tpl-/, 'aplus-tpl-');
+    const aplusName = `${tpl.category} · 21:9 品牌 A+ 详情模板`;
+    const aplusDesc = `【A+ 模板 · 21:9 超宽横幅】覆盖旗舰头图、卖点总览、生活场景、工艺微距、多场景与规格清单共 ${tpl.aplus_slots.length} 个模块`;
+    upsertSystemSuiteTpl.run(
+      aplusId,
+      'aplus',
+      aplusName,
+      'A+ 官方',
+      tpl.category,
+      aplusDesc,
+      '[]',
+      JSON.stringify(tpl.aplus_slots),
+      tpl.sort_order
+    );
+    syncSystemSuiteTpl.run('aplus', tpl.category, aplusId);
   }
 }
 
@@ -874,14 +1207,21 @@ function ensureScapiCatalog() {
       id, provider_id, display_name, model_key, media_type, adapter_type,
       supports_reference, description, config_json, is_enabled, sort_order
     )
-    VALUES (?, 'provider-scapi', ?, ?, 'image', 'scapi', 1, ?, ?, 1, ?)
+    VALUES (?, 'provider-scapi', ?, ?, ?, 'scapi', 1, ?, ?, 1, ?)
+  `);
+
+  const syncMediaType = db.prepare(`
+    UPDATE models SET media_type = ?, updated_at = datetime('now')
+    WHERE id = ? AND provider_id = 'provider-scapi' AND media_type != ?
   `);
 
   for (const spec of SCAPI_MODEL_SPECS) {
+    const targetMedia = spec.mediaType || 'image';
     insertModel.run(
       spec.id,
       spec.displayName,
       spec.modelKey,
+      targetMedia,
       spec.description,
       JSON.stringify({
         endpoint: spec.endpoint,
@@ -892,6 +1232,7 @@ function ensureScapiCatalog() {
       }),
       spec.sortOrder
     );
+    syncMediaType.run(targetMedia, spec.id, targetMedia);
   }
 }
 
@@ -960,7 +1301,8 @@ export function aspectRatioToSize(ratio) {
     '4:3': { size: '1344x1008', width: 1344, height: 1008 },
     '3:4': { size: '1008x1344', width: 1008, height: 1344 },
     '3:2': { size: '1536x1024', width: 1536, height: 1024 },
-    '2:3': { size: '1024x1536', width: 1024, height: 1536 }
+    '2:3': { size: '1024x1536', width: 1024, height: 1536 },
+    '21:9': { size: '1456x624', width: 1456, height: 624 }
   };
   return map[ratio] || map['1:1'];
 }

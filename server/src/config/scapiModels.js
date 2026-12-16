@@ -117,19 +117,20 @@ function extractScapiResultUrls(dataObj) {
       if (typeof item === 'string') {
         pushIfUrl(item);
       } else if (item && typeof item === 'object') {
-        pushIfUrl(item.url || item.image_url || item.img_url);
+        pushIfUrl(item.url || item.video_url || item.image_url || item.img_url);
       }
     }
   } else if (typeof rawResult === 'string') {
     pushIfUrl(rawResult);
   } else if (rawResult && typeof rawResult === 'object') {
-    pushIfUrl(rawResult.url || rawResult.image_url || rawResult.img_url);
+    pushIfUrl(rawResult.url || rawResult.video_url || rawResult.image_url || rawResult.img_url);
     if (Array.isArray(rawResult.urls)) {
       for (const u of rawResult.urls) pushIfUrl(u);
     }
   }
 
   if (urls.length === 0) {
+    pushIfUrl(dataObj.video_url);
     pushIfUrl(dataObj.image_url);
     pushIfUrl(dataObj.img_url);
     pushIfUrl(dataObj.url);
@@ -692,6 +693,393 @@ export const SCAPI_MODEL_SPECS = [
     },
     parseSubmitResponse: parseScapiSubmitResponse,
     parseStatusResponse: parseScapiStatusResponse
+  },
+
+  // ============================================================================
+  // Official SCAPI Video Generation Models (https://api.scapi.net/)
+  // ============================================================================
+  {
+    id: 'model-scapi-seedance-20',
+    modelKey: 'video_seedance2.0_gz',
+    displayName: 'Seedance 2.0',
+    mediaType: 'video',
+    docId: 106,
+    endpoint: '/api/async/video_seedance2.0_gz',
+    statusEndpoint: SCAPI_DETAIL_ENDPOINT,
+    sortOrder: 30,
+    description:
+      'SCAPI · 字节 Seedance 2.0：支持 480P~4K 多档画质、首尾帧控制与多图参考，电影级流畅运镜',
+    // Official /doc/106 Billing: 480p=0.3元/秒(30积分), 720p=0.7元/秒(70积分), 1080p=1.5元/秒(150积分), 4k=3.5元/秒(350积分)
+    pricing: {
+      unit: '秒',
+      perSecond: true,
+      defaultCredits: 70,
+      byResolution: { '480P': 30, '720P': 70, '1080P': 150, '4K': 350 },
+      note: '按秒计费：480P 30积分/秒 · 720P 70积分/秒 · 1080P 150积分/秒 · 4K 350积分/秒'
+    },
+    referenceField: 'first_frame',
+    referenceFormat: 'string-or-array',
+    capabilities: {
+      aspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+      defaultAspectRatio: '16:9',
+      resolutions: ['480P', '720P', '1080P', '4K'],
+      defaultResolution: '720P',
+      durations: [5, 8, 10, 15],
+      defaultDuration: 5,
+      formats: ['mp4'],
+      defaultFormat: 'mp4',
+      formatLabels: { mp4: 'MP4' },
+      maxReferences: 9,
+      supportsReference: true,
+      supportsFirstLastFrame: true
+    },
+    buildPayload({ prompt, negativePrompt, aspectRatio, resolution, duration, referenceUrls, extraParams = {} }) {
+      const cap = this.capabilities;
+      const upperRes = normalizeResolutionUpper(resolution, cap.resolutions, cap.defaultResolution);
+      const safeDur = Math.max(4, Math.min(15, Math.round(Number(duration) || cap.defaultDuration)));
+      const payload = {
+        prompt: normalizePrompt(prompt, negativePrompt),
+        resolution: upperRes.toLowerCase(),
+        aspect_ratio: normalizeAspectRatio(aspectRatio, cap.aspectRatios, cap.defaultAspectRatio),
+        duration: safeDur
+      };
+      if (extraParams.resolved_last_frame) {
+        if (referenceUrls[0]) payload.first_frame = referenceUrls[0];
+        payload.last_frame = extraParams.resolved_last_frame;
+      } else if (referenceUrls.length === 1) {
+        payload.first_frame = referenceUrls[0];
+      } else if (referenceUrls.length > 1) {
+        payload.images = referenceUrls.slice(0, cap.maxReferences);
+      }
+      return payload;
+    },
+    parseSubmitResponse: parseScapiSubmitResponse,
+    parseStatusResponse: parseScapiStatusResponse
+  },
+  {
+    id: 'model-scapi-seedance-25',
+    modelKey: 'video_seedance2.5_gz',
+    displayName: 'Seedance 2.5',
+    mediaType: 'video',
+    docId: 104,
+    endpoint: '/api/async/video_seedance2.5_gz',
+    statusEndpoint: SCAPI_DETAIL_ENDPOINT,
+    sortOrder: 31,
+    description:
+      'SCAPI · 字节 Seedance 2.5 旗舰版：大幅强化物理真实感与人物动作连贯度，支持首尾帧及多参考图',
+    // Official /doc/104 Billing: 480p=0.5元/秒(50积分), 720p=0.9元/秒(90积分), 1080p=2.5元/秒(250积分)
+    pricing: {
+      unit: '秒',
+      perSecond: true,
+      defaultCredits: 90,
+      byResolution: { '480P': 50, '720P': 90, '1080P': 250 },
+      note: '按秒计费：480P 50积分/秒 · 720P 90积分/秒 · 1080P 250积分/秒'
+    },
+    referenceField: 'first_frame',
+    referenceFormat: 'string-or-array',
+    capabilities: {
+      aspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+      defaultAspectRatio: '16:9',
+      resolutions: ['480P', '720P', '1080P'],
+      defaultResolution: '720P',
+      durations: [5, 8, 10, 15],
+      defaultDuration: 5,
+      formats: ['mp4'],
+      defaultFormat: 'mp4',
+      formatLabels: { mp4: 'MP4' },
+      maxReferences: 10,
+      supportsReference: true,
+      supportsFirstLastFrame: true
+    },
+    buildPayload({ prompt, negativePrompt, aspectRatio, resolution, duration, referenceUrls, extraParams = {} }) {
+      const cap = this.capabilities;
+      const upperRes = normalizeResolutionUpper(resolution, cap.resolutions, cap.defaultResolution);
+      const safeDur = Math.max(4, Math.min(30, Math.round(Number(duration) || cap.defaultDuration)));
+      const payload = {
+        prompt: normalizePrompt(prompt, negativePrompt),
+        resolution: upperRes.toLowerCase(),
+        aspect_ratio: normalizeAspectRatio(aspectRatio, cap.aspectRatios, cap.defaultAspectRatio),
+        duration: safeDur
+      };
+      if (extraParams.resolved_last_frame) {
+        if (referenceUrls[0]) payload.first_frame = referenceUrls[0];
+        payload.last_frame = extraParams.resolved_last_frame;
+      } else if (referenceUrls.length === 1) {
+        payload.first_frame = referenceUrls[0];
+      } else if (referenceUrls.length > 1) {
+        payload.images = referenceUrls.slice(0, cap.maxReferences);
+      }
+      return payload;
+    },
+    parseSubmitResponse: parseScapiSubmitResponse,
+    parseStatusResponse: parseScapiStatusResponse
+  },
+  {
+    id: 'model-scapi-gemini-omni-12-flash',
+    modelKey: 'video_omni_flash_1.2',
+    displayName: 'Gemini Omni 1.2 Flash',
+    mediaType: 'video',
+    docId: 90,
+    endpoint: '/api/async/video_omni_flash_1.2',
+    statusEndpoint: SCAPI_DETAIL_ENDPOINT,
+    sortOrder: 32,
+    description:
+      'SCAPI · Gemini Omni 1.2 Flash：高速多模态视频生成，支持 720P/1080P 高清横竖屏与参考图驱动',
+    // Official /doc/90 Billing: 0.20 元/秒 -> 20 积分/秒
+    pricing: {
+      unit: '秒',
+      perSecond: true,
+      defaultCredits: 20,
+      byResolution: { '720P': 20, '1080P': 20 },
+      note: 'SCAPI 官方计费 0.20 元/秒（20 积分/秒）'
+    },
+    referenceField: 'media',
+    referenceFormat: 'array',
+    capabilities: {
+      aspectRatios: ['16:9', '9:16'],
+      defaultAspectRatio: '16:9',
+      resolutions: ['720P', '1080P'],
+      defaultResolution: '1080P',
+      durations: [5, 8, 10, 15],
+      defaultDuration: 5,
+      formats: ['mp4'],
+      defaultFormat: 'mp4',
+      formatLabels: { mp4: 'MP4' },
+      maxReferences: 6,
+      supportsReference: true
+    },
+    buildPayload({ prompt, negativePrompt, aspectRatio, resolution, duration, referenceUrls }) {
+      const cap = this.capabilities;
+      const upperRes = normalizeResolutionUpper(resolution, cap.resolutions, cap.defaultResolution);
+      const cleanRatio = normalizeAspectRatio(aspectRatio, cap.aspectRatios, cap.defaultAspectRatio);
+      const safeDur = Math.max(1, Math.min(15, Math.round(Number(duration) || cap.defaultDuration)));
+      const payload = {
+        prompt: normalizePrompt(prompt, negativePrompt),
+        // Official /doc/90 requires "720" | "1080" and ratio "1" (16:9) | "2" (9:16)
+        resolution: upperRes === '720P' ? '720' : '1080',
+        ratio: cleanRatio === '9:16' ? '2' : '1',
+        duration: String(safeDur)
+      };
+      if (referenceUrls.length > 0) {
+        payload.media = referenceUrls.slice(0, cap.maxReferences);
+      }
+      return payload;
+    },
+    parseSubmitResponse: parseScapiSubmitResponse,
+    parseStatusResponse: parseScapiStatusResponse
+  },
+  {
+    id: 'model-scapi-minimax-h3',
+    modelKey: 'video_minimax_h3',
+    displayName: 'MiniMax H3',
+    mediaType: 'video',
+    docId: 76,
+    endpoint: '/api/async/video_minimax_h3',
+    statusEndpoint: SCAPI_DETAIL_ENDPOINT,
+    sortOrder: 33,
+    description:
+      'SCAPI · 海螺 MiniMax H3：最高 2K 超清视频画质，擅长复杂镜头运动、首尾帧过渡与多图融合',
+    // Official /doc/76 Billing: 0.30 元/秒 -> 30 积分/秒
+    pricing: {
+      unit: '秒',
+      perSecond: true,
+      defaultCredits: 30,
+      byResolution: { '768P': 30, '2K': 30 },
+      note: 'SCAPI 官方计费 0.30 元/秒（30 积分/秒）'
+    },
+    referenceField: 'first_frame',
+    referenceFormat: 'string-or-comma',
+    capabilities: {
+      aspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+      defaultAspectRatio: '16:9',
+      resolutions: ['768P', '2K'],
+      defaultResolution: '2K',
+      durations: [5, 8, 10, 15],
+      defaultDuration: 5,
+      formats: ['mp4'],
+      defaultFormat: 'mp4',
+      formatLabels: { mp4: 'MP4' },
+      maxReferences: 9,
+      supportsReference: true,
+      supportsFirstLastFrame: true
+    },
+    buildPayload({ prompt, negativePrompt, aspectRatio, resolution, duration, referenceUrls, extraParams = {} }) {
+      const cap = this.capabilities;
+      const upperRes = normalizeResolutionUpper(resolution, cap.resolutions, cap.defaultResolution);
+      const safeDur = Math.max(4, Math.min(15, Math.round(Number(duration) || cap.defaultDuration)));
+      const payload = {
+        prompt: normalizePrompt(prompt, negativePrompt),
+        resolution: upperRes === '768P' ? '768P' : '2K',
+        ratio: normalizeAspectRatio(aspectRatio, cap.aspectRatios, cap.defaultAspectRatio),
+        duration: String(safeDur)
+      };
+      // Official /doc/76: first_frame/last_frame and comma-separated `images` are mutually exclusive
+      if (extraParams.resolved_last_frame) {
+        if (referenceUrls[0]) payload.first_frame = referenceUrls[0];
+        payload.last_frame = extraParams.resolved_last_frame;
+      } else if (referenceUrls.length === 1) {
+        payload.first_frame = referenceUrls[0];
+      } else if (referenceUrls.length > 1) {
+        payload.images = referenceUrls.slice(0, cap.maxReferences).join(',');
+      }
+      return payload;
+    },
+    parseSubmitResponse: parseScapiSubmitResponse,
+    parseStatusResponse: parseScapiStatusResponse
+  },
+  {
+    id: 'model-scapi-video-muse',
+    modelKey: 'video_muse',
+    displayName: 'video_muse',
+    mediaType: 'video',
+    docId: 84,
+    endpoint: '/api/async/video_muse',
+    statusEndpoint: SCAPI_DETAIL_ENDPOINT,
+    sortOrder: 34,
+    description:
+      'SCAPI · video_muse：支持最长 30~60 秒长镜头视频与原生音画同步创作，适合剧情与短视频带货',
+    // Official /doc/84 Billing: 0.20 元/秒 -> 20 积分/秒
+    pricing: {
+      unit: '秒',
+      perSecond: true,
+      defaultCredits: 20,
+      byResolution: { '标准': 20 },
+      note: 'SCAPI 官方计费 0.20 元/秒（20 积分/秒）'
+    },
+    referenceField: 'images',
+    referenceFormat: 'array',
+    capabilities: {
+      aspectRatios: ['16:9', '9:16'],
+      defaultAspectRatio: '16:9',
+      resolutions: ['标准'],
+      defaultResolution: '标准',
+      durations: [5, 10, 20, 30],
+      defaultDuration: 5,
+      formats: ['mp4'],
+      defaultFormat: 'mp4',
+      formatLabels: { mp4: 'MP4' },
+      maxReferences: 6,
+      supportsReference: true
+    },
+    buildPayload({ prompt, negativePrompt, aspectRatio, duration, referenceUrls }) {
+      const cap = this.capabilities;
+      const allowedDurs = [5, 10, 20, 30, 40, 50, 60];
+      const numDur = Math.round(Number(duration) || cap.defaultDuration);
+      const safeDur = allowedDurs.includes(numDur) ? numDur : 5;
+      const payload = {
+        prompt: normalizePrompt(prompt, negativePrompt),
+        aspect_ratio: normalizeAspectRatio(aspectRatio, cap.aspectRatios, cap.defaultAspectRatio),
+        duration: safeDur
+      };
+      if (referenceUrls.length > 0) {
+        payload.images = referenceUrls.slice(0, cap.maxReferences);
+      }
+      return payload;
+    },
+    parseSubmitResponse: parseScapiSubmitResponse,
+    parseStatusResponse: parseScapiStatusResponse
+  },
+  {
+    id: 'model-scapi-wan-30',
+    modelKey: 'video_wan_3.0_gz',
+    displayName: 'Wan3.0',
+    mediaType: 'video',
+    docId: 107,
+    endpoint: '/api/async/video_wan_3.0_gz',
+    statusEndpoint: SCAPI_DETAIL_ENDPOINT,
+    sortOrder: 35,
+    description:
+      'SCAPI · 通义万相 Wan3.0：支持 480P/720P/1080P 多分辨率、多比例与多参考图一致性视频生成',
+    // Official /doc/107 Billing: 480p=0.3元/秒(30积分), 720p=0.5元/秒(50积分), 1080p=0.7元/秒(70积分)
+    pricing: {
+      unit: '秒',
+      perSecond: true,
+      defaultCredits: 50,
+      byResolution: { '480P': 30, '720P': 50, '1080P': 70 },
+      note: '按秒计费：480P 30积分/秒 · 720P 50积分/秒 · 1080P 70积分/秒'
+    },
+    referenceField: 'images',
+    referenceFormat: 'array',
+    capabilities: {
+      aspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+      defaultAspectRatio: '16:9',
+      resolutions: ['480P', '720P', '1080P'],
+      defaultResolution: '720P',
+      durations: [5, 8, 10, 15],
+      defaultDuration: 5,
+      formats: ['mp4'],
+      defaultFormat: 'mp4',
+      formatLabels: { mp4: 'MP4' },
+      maxReferences: 10,
+      supportsReference: true
+    },
+    buildPayload({ prompt, negativePrompt, aspectRatio, resolution, duration, referenceUrls }) {
+      const cap = this.capabilities;
+      const upperRes = normalizeResolutionUpper(resolution, cap.resolutions, cap.defaultResolution);
+      const safeDur = Math.max(2, Math.min(30, Math.round(Number(duration) || cap.defaultDuration)));
+      const payload = {
+        prompt: normalizePrompt(prompt, negativePrompt),
+        resolution: upperRes.toLowerCase(),
+        aspect_ratio: normalizeAspectRatio(aspectRatio, cap.aspectRatios, cap.defaultAspectRatio),
+        duration: safeDur
+      };
+      if (referenceUrls.length > 0) {
+        payload.images = referenceUrls.slice(0, cap.maxReferences);
+      }
+      return payload;
+    },
+    parseSubmitResponse: parseScapiSubmitResponse,
+    parseStatusResponse: parseScapiStatusResponse
+  },
+  {
+    id: 'model-scapi-grok-imagine',
+    modelKey: 'video_grok_imagine',
+    displayName: 'grok_imagine',
+    mediaType: 'video',
+    docId: 62,
+    endpoint: '/api/async/video_grok_imagine',
+    statusEndpoint: SCAPI_DETAIL_ENDPOINT,
+    sortOrder: 36,
+    description:
+      'SCAPI · xAI grok_imagine：高性价比创意视频模型（10 积分/秒），支持 6~10 秒动态视频与多图参考',
+    // Official /doc/62 Billing: 0.10 元/秒 -> 10 积分/秒
+    pricing: {
+      unit: '秒',
+      perSecond: true,
+      defaultCredits: 10,
+      byResolution: { '标准': 10 },
+      note: 'SCAPI 官方计费 0.10 元/秒（10 积分/秒）'
+    },
+    referenceField: 'image_urls',
+    referenceFormat: 'array',
+    capabilities: {
+      aspectRatios: ['16:9', '9:16'],
+      defaultAspectRatio: '16:9',
+      resolutions: ['标准'],
+      defaultResolution: '标准',
+      durations: [6, 8, 10],
+      defaultDuration: 6,
+      formats: ['mp4'],
+      defaultFormat: 'mp4',
+      formatLabels: { mp4: 'MP4' },
+      maxReferences: 7,
+      supportsReference: true
+    },
+    buildPayload({ prompt, negativePrompt, aspectRatio, duration, referenceUrls }) {
+      const cap = this.capabilities;
+      const safeDur = Math.max(6, Math.min(10, Math.round(Number(duration) || cap.defaultDuration)));
+      const payload = {
+        prompt: normalizePrompt(prompt, negativePrompt),
+        aspect_ratio: normalizeAspectRatio(aspectRatio, cap.aspectRatios, cap.defaultAspectRatio),
+        duration: String(safeDur)
+      };
+      if (referenceUrls.length > 0) {
+        payload.image_urls = referenceUrls.slice(0, cap.maxReferences);
+      }
+      return payload;
+    },
+    parseSubmitResponse: parseScapiSubmitResponse,
+    parseStatusResponse: parseScapiStatusResponse
   }
 ];
 
@@ -702,7 +1090,7 @@ export function getScapiModelSpec(modelKey) {
 }
 
 export const DEFAULT_IMAGE_CAPABILITIES = {
-  aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'],
+  aspectRatios: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9'],
   defaultAspectRatio: '1:1',
   resolutions: ['1K'],
   defaultResolution: '1K',
@@ -717,14 +1105,29 @@ export const DEFAULT_IMAGE_CAPABILITIES = {
   supportsReference: true
 };
 
+export const DEFAULT_VIDEO_CAPABILITIES = {
+  aspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+  defaultAspectRatio: '16:9',
+  resolutions: ['720P'],
+  defaultResolution: '720P',
+  durations: [5, 8, 10],
+  defaultDuration: 5,
+  formats: ['mp4'],
+  defaultFormat: 'mp4',
+  formatLabels: { mp4: 'MP4' },
+  maxReferences: 4,
+  supportsReference: true
+};
+
 export function getModelCapabilities(modelRow) {
   if (!modelRow) return DEFAULT_IMAGE_CAPABILITIES;
   if (modelRow.adapter_type === 'scapi') {
     const spec = getScapiModelSpec(modelRow.model_key);
     if (spec) return spec.capabilities;
   }
+  const baseCap = modelRow.media_type === 'video' ? DEFAULT_VIDEO_CAPABILITIES : DEFAULT_IMAGE_CAPABILITIES;
   return {
-    ...DEFAULT_IMAGE_CAPABILITIES,
+    ...baseCap,
     supportsReference: Boolean(modelRow.supports_reference)
   };
 }
@@ -786,7 +1189,10 @@ export function getModelPricing(modelRow) {
   const cfg = parseSafeConfig(modelRow.config_json ?? modelRow.config);
   const custom = cfg?.pricing && typeof cfg.pricing === 'object' ? cfg.pricing : null;
 
-  const mergedByRes = { ...(basePricing.byResolution || {}) };
+  const mergedByRes = {};
+  for (const [k, v] of Object.entries(basePricing.byResolution || {})) {
+    mergedByRes[String(k).toUpperCase()] = v;
+  }
   if (custom?.byResolution && typeof custom.byResolution === 'object') {
     for (const [resKey, val] of Object.entries(custom.byResolution)) {
       const n = Math.round(Number(val));
@@ -806,9 +1212,11 @@ export function getModelPricing(modelRow) {
   );
   const minCredits = allValues.length > 0 ? Math.min(...allValues) : defaultCredits;
   const maxCredits = allValues.length > 0 ? Math.max(...allValues) : defaultCredits;
+  const perSecond = Boolean(custom?.perSecond ?? basePricing.perSecond);
 
   return {
     unit: custom?.unit || basePricing.unit || '张',
+    perSecond,
     defaultCredits,
     minCredits,
     maxCredits,
@@ -818,18 +1226,23 @@ export function getModelPricing(modelRow) {
   };
 }
 
-export function calculateGenerationCredits(modelRow, resolution = '1K', count = 1) {
+export function calculateGenerationCredits(modelRow, resolution = '1K', count = 1, durationSec = 5) {
   const pricing = getModelPricing(modelRow);
   const resKey = String(resolution || '1K').trim().toUpperCase();
-  const unitCredits =
+  const rateCredits =
     pricing.byResolution && pricing.byResolution[resKey] !== undefined
       ? pricing.byResolution[resKey]
       : pricing.defaultCredits;
+  const safeDuration = Math.max(1, Math.round(Number(durationSec) || 5));
+  const unitCredits = pricing.perSecond ? rateCredits * safeDuration : rateCredits;
   const safeCount = Math.max(1, Math.round(Number(count) || 1));
   const totalCredits = Math.max(0, unitCredits * safeCount);
   return {
+    rateCredits,
     unitCredits,
     totalCredits,
+    perSecond: Boolean(pricing.perSecond),
+    durationSec: safeDuration,
     yuanUnit: Number((unitCredits / CREDITS_PER_YUAN).toFixed(4)),
     yuanTotal: Number((totalCredits / CREDITS_PER_YUAN).toFixed(4)),
     resolution: resKey,
