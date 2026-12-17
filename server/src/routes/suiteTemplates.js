@@ -9,6 +9,11 @@ router.use(requireAuth);
 
 const SUITE_SLOT_COUNT = 8;
 const MAX_APLUS_SLOT_COUNT = 8;
+const LOCKED_OFFICIAL_TEMPLATE_IDS = new Set(['aplus-tpl-outdoor-luxury', 'suite-tpl-outdoor-luxury']);
+
+function isLockedOfficialTemplate(row) {
+  return Boolean(row && LOCKED_OFFICIAL_TEMPLATE_IDS.has(row.id));
+}
 
 function isValidLocalMediaUrl(url) {
   if (!url) return true;
@@ -59,6 +64,7 @@ function serializeTemplate(row, currentUser) {
   const isOwner = Boolean(row.user_id && row.user_id === currentUser.id);
   const isAdmin = currentUser.role === 'admin';
   const isSystem = Boolean(row.is_system);
+  const isLocked = isLockedOfficialTemplate(row);
   const templateType = resolveTemplateType(row);
   const slots = normalizeMainSlots(safeJsonParse(row.slots_json, []));
   const aplusSlots = normalizeAplusSlots(safeJsonParse(row.aplus_slots_json, []));
@@ -74,9 +80,10 @@ function serializeTemplate(row, currentUser) {
     slots,
     aplus_slots: aplusSlots,
     is_system: isSystem,
+    is_locked: isLocked,
     is_owner: isOwner,
-    can_edit: isOwner || isAdmin,
-    can_delete: isOwner || (isAdmin && !isSystem),
+    can_edit: isLocked ? false : isOwner || isAdmin,
+    can_delete: isLocked ? false : isOwner || (isAdmin && !isSystem),
     sort_order: row.sort_order,
     created_at: row.created_at,
     updated_at: row.updated_at
@@ -194,6 +201,10 @@ router.put('/:id', (req, res) => {
     return res.status(404).json({ error: '模板不存在' });
   }
 
+  if (isLockedOfficialTemplate(existing)) {
+    return res.status(403).json({ error: '该模板为官方锁定模板，不可修改' });
+  }
+
   const isOwner = Boolean(existing.user_id && existing.user_id === req.user.id);
   const isAdmin = req.user.role === 'admin';
   if (!isOwner && !isAdmin) {
@@ -263,10 +274,14 @@ router.delete('/:id', (req, res) => {
     return res.status(404).json({ error: '模板不存在' });
   }
 
+  if (isLockedOfficialTemplate(existing)) {
+    return res.status(403).json({ error: '该模板为官方锁定模板，不可修改' });
+  }
+
   const isOwner = Boolean(existing.user_id && existing.user_id === req.user.id);
   const isAdmin = req.user.role === 'admin';
-  if (existing.is_system) {
-    return res.status(403).json({ error: '系统内置预设模板不可删除' });
+  if (isLockedOfficialTemplate(existing) || existing.is_system) {
+    return res.status(403).json({ error: '官方模板不可删除' });
   }
   if (!isOwner && !isAdmin) {
     return res.status(403).json({ error: '无权删除他人创建的模板' });

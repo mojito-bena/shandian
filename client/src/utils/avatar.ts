@@ -25,14 +25,25 @@ export function isUploadedAvatar(avatarUrl?: string): boolean {
   return Boolean(avatarUrl && avatarUrl.startsWith('/media/avatars/'));
 }
 
-export function getModelUnitCredits(model: StudioModel | undefined, resolution = '1K'): number {
+export function getModelUnitCredits(
+  model: StudioModel | undefined,
+  resolution = '1K',
+  durationSec = 5
+): number {
   if (!model) return 0;
   if (model.adapter_type === 'mock' || model.provider_type === 'mock') return 0;
   const pricing = model.pricing;
   if (!pricing) return model.media_type === 'video' ? 20 : 10;
-  const resKey = String(resolution || '1K').trim().toUpperCase();
-  if (pricing.byResolution && pricing.byResolution[resKey] !== undefined) {
-    return pricing.byResolution[resKey];
+  const resKey = String(resolution || (model.media_type === 'video' ? '720P' : '1K'))
+    .trim()
+    .toUpperCase();
+  const rate =
+    pricing.byResolution && pricing.byResolution[resKey] !== undefined
+      ? pricing.byResolution[resKey]
+      : (pricing.defaultCredits ?? 10);
+  if (pricing.perSecond) {
+    const safeSec = Math.max(1, Math.round(Number(durationSec) || 5));
+    return rate * safeSec;
   }
-  return pricing.defaultCredits ?? 10;
+  return rate;
 }

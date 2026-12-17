@@ -296,6 +296,20 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_asset_items_user_id ON asset_items(user_id, created_at DESC);
 
+  CREATE TABLE IF NOT EXISTS announcements (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    tag TEXT NOT NULL DEFAULT '站点公告',
+    content TEXT NOT NULL DEFAULT '',
+    is_pinned INTEGER NOT NULL DEFAULT 0,
+    author_id TEXT DEFAULT NULL,
+    author_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_announcements_pinned_updated ON announcements(is_pinned DESC, updated_at DESC);
+
   CREATE INDEX IF NOT EXISTS idx_credit_tx_user_created ON credit_transactions(user_id, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_credit_tx_user_type ON credit_transactions(user_id, type);
   CREATE INDEX IF NOT EXISTS idx_credit_tx_gen_id ON credit_transactions(generation_id);
@@ -1065,6 +1079,384 @@ function migrateSchema() {
     );
     syncSystemSuiteTpl.run('aplus', tpl.category, aplusId);
   }
+
+  // Dedicated Locked Official Premium A+ Template: Outdoor Modular Luxury (6 Modules, 1464x600)
+  const officialOutdoorAplusSlots = [
+    {
+      name: 'Module 1: 品牌全景首图 (Hero Banner)',
+      prompt: `A high-end Amazon Premium A+ Content brand hero banner (1464x600 px widescreen banner) for [BRAND_NAME] [PRODUCT_TITLE] ([e.g., 7-Piece Outdoor Modular Patio Conversation Set]).
+
+The visual features a wide, breathtaking commercial lifestyle photograph of the full [PRODUCT_TITLE] arranged symmetrically on an outdoor [setting, e.g., sunlit Mediterranean sea-view terrace / backyard stone patio / modern deck].
+
+The complete set is styled naturally:
+- Fully assembled [PRODUCT_TITLE] with [e.g., natural tan woven PE wicker, cream-white cushions, champagne-gold tapered metal legs, and square tempered-glass coffee table] positioned on a neutral textured outdoor area rug.
+- Bright, natural outdoor sunlight, subtle architectural surroundings [e.g., warm stucco walls, potted olive trees/plants, glass railings, pergola].
+- Styled with minimal, tasteful props [e.g., decorative ceramic vases, folded throws, beverage glasses on the coffee table].
+
+Typography & Copy Overlay:
+- Top center prominent typography in elegant dark espresso/charcoal serif lettering:
+  "[BRAND_NAME] / [MODULAR LUXURY / CUSTOM_TITLE]"
+- Centered Subtitle in clean tracked uppercase sans-serif:
+  "[e.g., 7-Piece All-Weather PE Wicker Outdoor Conversation Set]"
+- Secondary Tagline in small spaced uppercase:
+  "[e.g., ENDLESS VERSATILITY • PREMIUM COMFORT • YEAR-ROUND DURABILITY]"
+
+Bottom Trust Ribbon (thin horizontal warm-sand/light-cream bar across the full bottom width):
+- Four evenly spaced minimal icons with text:
+  [Icon 1] [e.g., 2 Corner Chairs] | [Icon 2] [e.g., 4 Armless Chairs] | [Icon 3] [e.g., 1 Tempered Glass Table] | [Icon 4] [e.g., 350 lbs Capacity]
+
+High-end commercial catalog photography, expansive luxury setting, cinematic natural daylight, crisp typography, 100% English, zero Chinese text, zero typos, no watermarks.`
+    },
+    {
+      name: 'Module 2: 工艺与材质细节 (Craftsmanship & Details)',
+      prompt: `A high-end Amazon Premium A+ Content material and craftsmanship details infographic banner (1464x600 px widescreen layout) for [BRAND_NAME] [PRODUCT_TITLE].
+
+Background: Clean, bright alabaster off-white studio/lifestyle setting with subtle natural ambient outdoor light.
+
+Top Centered Typography (Dark charcoal serif):
+- Main Title: "[ENGINEERED FOR OUTDOOR LIVING / CRAFTSMANSHIP TITLE]"
+- Subtitle: "[Artisan Craftsmanship & All-Weather Durability / SUBTITLE]"
+
+Center Composition:
+- Sharp commercial catalog view of the complete [PRODUCT_TITLE] arranged neatly on a neutral outdoor rug, showing all main furniture components.
+
+Five (5) Round Macro Detail Inset Circles with thin, elegant pointer lines connecting to specific features on the product:
+1. Top-Left Inset: Macro close-up of [Material 1, e.g., Handwoven PE Wicker - UV & weather-resistant dual-tone basketweave PE rattan].
+2. Top-Center Inset: Cross-section close-up of [Material 2, e.g., 3.1" Thick Cushions - High-density quick-rebound foam with removable zippered covers].
+3. Top-Right Inset: Macro close-up of [Material 3, e.g., Water-Resistant Fabric - Washable zippered cushion cover].
+4. Center-Bottom Inset: Macro close-up of [Feature 4, e.g., Adjustable Leveling Feet - Champagne-gold tapered feet with non-slip levelers].
+5. Bottom-Right Inset: Close-up of [Feature 5, e.g., Non-Slip Suction Cups - Secure tempered-glass tabletop attachment].
+
+Each inset has clear typography underneath:
+- Bold title (14pt): "[FEATURE_TITLE]"
+- Regular subtext (12pt): "[Benefit/specification copy]"
+
+Bottom Summary Bar (thin warm-sand horizontal ribbon):
+- "[e.g., Heavy-Duty Powder-Coated Steel Frame • Rust-Resistant & Built for All-Weather Longevity]"
+
+Pristine editorial clarity, balanced diagram layout, authentic macro photography, 100% English, zero Chinese text, zero typos.`
+    },
+    {
+      name: 'Module 3: 模块化多形态摆放 (Multi-Configuration Layouts)',
+      prompt: `A high-end Amazon Premium A+ Content multi-configuration layout infographic banner (1464x600 px widescreen layout) for [BRAND_NAME] [PRODUCT_TITLE].
+
+Background: Clean, bright, natural off-white canvas with subtle warm sand dividing lines.
+
+Top Centered Typography (Dark charcoal-espresso):
+- Main Title: "[INFINITE LAYOUT POSSIBILITIES / VERSATILITY TITLE]"
+- Subtitle: "[Modular Design Tailored to Your Outdoor Space / SUBTITLE]"
+
+Three (3) balanced, evenly spaced rectangular lifestyle cards side-by-side with thin rounded borders and soft shadows:
+
+Left Card:
+- Photo: [PRODUCT_TITLE] configured in [Layout 1, e.g., L-SHAPE SECTIONAL - cozy family lounging corner layout on a sunlit terrace].
+- Blueprint: Minimalist architectural top-view line diagram of the L-shape arrangement directly below the photo.
+- Label: "L-SHAPE SECTIONAL" (bold uppercase)
+- Caption: "Cozy Family Lounging"
+
+Center Card:
+- Photo: [PRODUCT_TITLE] configured in [Layout 2, e.g., U-SHAPE CONVERSATION - symmetrical gathering layout on patio].
+- Blueprint: Minimalist architectural top-view line diagram of the U-shape arrangement directly below the photo.
+- Label: "U-SHAPE CONVERSATION" (bold uppercase)
+- Caption: "Ideal for Hosting & Entertaining"
+
+Right Card:
+- Photo: [PRODUCT_TITLE] configured in [Layout 3, e.g., SEPARATE SEATING - dispersed armchair and loveseat layout].
+- Blueprint: Minimalist architectural top-view line diagram of the separate seating arrangement directly below the photo.
+- Label: "SEPARATE SEATING" (bold uppercase)
+- Caption: "Flexible Open-Space Flow"
+
+Bottom Summary Bar:
+- "[e.g., Modular Pieces • Rearrange Effortlessly to Fit Any Patio, Deck, or Yard]"
+
+Crisp e-commerce catalog aesthetic, 100% English, zero Chinese text, zero typos.`
+    },
+    {
+      name: 'Module 4: 多场景展示 (Multi-Scene Lifestyle Carousel)',
+      prompt: `A high-end Amazon Premium A+ Content 4-scene lifestyle banner (1464x600 px multi-environment infographic) for [BRAND_NAME] [PRODUCT_TITLE].
+
+Background: Clean alabaster off-white e-commerce layout with natural light.
+
+Top Centered Typography:
+- Main Title: "[SCENIC LIVING IN EVERY ENVIRONMENT / SCENE_TITLE]"
+- Subtitle: "[4 Scenic Layouts Tailored to Your Outdoor Space / SUBTITLE]"
+
+Navigation Bar (Subtle pill-shaped tabs with navigation arrows '<' and '>'):
+- [Oceanfront Terrace] | [Backyard Garden] | [Sunlit Porch] | [Poolside Oasis]
+
+Four (4) side-by-side vertical environmental lifestyle photo cards with rounded corners:
+1. Panel 1 (Left):
+   - Tag badge: "Oceanfront Terrace"
+   - Scene: [PRODUCT_TITLE] on a sunny sea-view terrace with glass railings, olive trees, and blue ocean vista.
+2. Panel 2 (Center-Left):
+   - Tag badge: "Backyard Garden"
+   - Scene: [PRODUCT_TITLE] on a natural stone backyard patio surrounded by lush green lawn, flowers, and mature trees.
+3. Panel 3 (Center-Right):
+   - Tag badge: "Covered Porch"
+   - Scene: [PRODUCT_TITLE] under a covered timber porch/veranda with white columns, sheer curtains, and warm lighting.
+4. Panel 4 (Right):
+   - Tag badge: "Poolside Oasis"
+   - Scene: [PRODUCT_TITLE] on a sunlit stone pool deck next to a turquoise swimming pool with sun loungers and villa architecture.
+
+Bottom Summary Ribbon:
+- "[e.g., All-Weather Materials • UV-Resistant • Designed for Seamless Outdoor Living]"
+
+Cohesive daylighting across all four scenes, luxury lifestyle photography, 100% English, zero Chinese text, zero typos.`
+    },
+    {
+      name: 'Module 5: 尺寸规格与包装运输 (Dimensions & Shipping)',
+      prompt: `A high-end Amazon Premium A+ Content dimensions and shipping specification infographic banner (1464x600 px widescreen layout) for [BRAND_NAME] [PRODUCT_TITLE].
+
+Background: Clean, bright, airy off-white technical diagram canvas.
+
+Top Centered Typography:
+- Main Title: "[DIMENSIONS & 2-BOX SHIPPING / DIMENSIONS_TITLE]"
+- Subtitle: "[Designed to Fit Your Space • Delivered Conveniently / SUBTITLE]"
+
+Left Section (~62% width - Product Piece Dimensions):
+Individual isometric product drawings of each piece with neat measurement lines, arrows, and precise imperial dimensions:
+- [Piece 1, e.g., Corner Chair]: "26.0\\"H × 28.7\\"W × 28.7\\"D", labeled "Corner Chair"
+- [Piece 2, e.g., Armless Chair]: "26.0\\"H × 25.2\\"W × 28.7\\"D", labeled "Armless Chair"
+- [Piece 3, e.g., Coffee Table]: "13.8\\"H × 25.2\\"W × 25.2\\"D", labeled "Coffee Table"
+- [Piece 4, e.g., Cushion]: "3.1\\" Thickness", labeled "Cushion High-Density Foam"
+- Capacity Badge: Circular/shield icon "350 lbs Capacity Per Seat"
+
+Right Section (~38% width - Shipping & Assembly Card inside a rounded cream/kraft box):
+- Top header: "SHIPPED IN [e.g., 2] PACKAGES"
+- Realistic 3D illustration of [e.g., two heavy-duty corrugated shipping cartons labeled BOX 1 and BOX 2] with parcel handling icons.
+- Bulleted specifications with clean icons:
+  * "Box Dimensions: [e.g., 31.1\\" × 26.4\\" × 18.1\\"]"
+  * "Total Weight: [e.g., 157 lbs (71.16 kg)]"
+  * "[e.g., 350 lbs Capacity Per Seat]"
+  * "All Hardware & Tools Included"
+  * "Note: Packages may arrive on different days"
+
+Bottom Summary Ribbon:
+- "[e.g., Complete Set Includes: 2 Corner Chairs • 4 Armless Chairs • 1 Coffee Table • All Cushions]"
+
+Precision engineering blueprint style, accurate measurement indicators, 100% English, zero Chinese text, zero typos.`
+    },
+    {
+      name: 'Module 6: 情感生活收尾 (Lifestyle Closing Banner)',
+      prompt: `A high-end Amazon Premium A+ Content lifestyle closing banner (1464x600 px widescreen campaign photograph) for [BRAND_NAME] [PRODUCT_TITLE].
+
+The visual features a candid, emotional, medium-format commercial lifestyle photograph of a group of family and friends ([e.g., 4 to 5 adults]) relaxing, chatting, and enjoying refreshments on [PRODUCT_TITLE] at golden hour sunset on an outdoor [setting, e.g., coastal villa terrace / modern patio].
+
+The people are casually interacting, laughing, holding drinks, completely relaxed and unposed, creating a warm, inviting, welcoming atmosphere.
+
+The fully assembled [PRODUCT_TITLE] is shown comfortably arranged on an outdoor rug with soft throw cushions and minimal styling.
+Setting: Expansive outdoor environment [e.g., sea view, glowing late-afternoon sun, greenery, warm ambient light].
+
+Typography & Copy Overlay (upper center/left in warm-white and soft ivory editorial lettering):
+- Main Title: "[YOUR OUTDOOR SANCTUARY / EMOTIONAL_HOOK]" in bold, elegant serif uppercase
+- Subtitle: "[Where Memories Gather & Conversations Unwind / SUBTITLE]" in tracked sans-serif
+
+Bottom Trust Banner (thin semi-transparent frosted bar across bottom):
+- "[e.g., Rust-Resistant Frame  •  All-Weather Wicker  •  Easy 1-Person Assembly  •  1-Year Warranty]"
+
+Warm, radiant daylight, rich candid human connection, high-end lifestyle catalog aesthetic, 100% English, zero Chinese text, zero typos.`
+    }
+  ];
+
+  db.prepare(`
+    INSERT INTO suite_templates (
+      id, user_id, template_type, name, badge, category, cover_url, description, slots_json, aplus_slots_json, is_system, sort_order
+    )
+    VALUES (?, NULL, 'aplus', ?, ?, ?, ?, ?, '[]', ?, 1, 1)
+    ON CONFLICT(id) DO UPDATE SET
+      template_type = excluded.template_type,
+      name = excluded.name,
+      badge = excluded.badge,
+      category = excluded.category,
+      cover_url = excluded.cover_url,
+      description = excluded.description,
+      aplus_slots_json = excluded.aplus_slots_json,
+      is_system = 1,
+      sort_order = excluded.sort_order,
+      updated_at = datetime('now')
+  `).run(
+    'aplus-tpl-outdoor-luxury',
+    '亚马逊高级 A+ · 户外轻奢 6 模块（1464×600）',
+    '官方模板',
+    '家居生活',
+    '/tpl-aplus-outdoor-luxury.jpg',
+    '官方锁定模板（不可修改）：涵盖品牌全景首图、工艺材质微距、多形态摆放、4 场景展示、尺寸包装运输与情感生活收尾共 6 个 1464×600 高级 A+ 模块',
+    JSON.stringify(officialOutdoorAplusSlots)
+  );
+
+  // Dedicated Locked Official Main Image Suite Template: Outdoor Modular Luxury (7 Images, 1:1 2000x2000)
+  const officialOutdoorMainSlots = [
+    {
+      name: '图 1：无文字全景场景主图 (Main Lifestyle Hero)',
+      prompt: `A high-end Amazon main lifestyle photograph (1:1 square, 2000x2000 px) showcasing the complete [PRODUCT_NAME] ([e.g., 7-Piece Modular Outdoor Patio Conversation Set]) arranged on a sunlit Mediterranean coastal villa terrace.
+
+Product Details:
+- Complete set featuring [e.g., handwoven natural tan PE wicker, cream-white cushions, champagne-gold tapered metal legs, and a tempered-glass coffee table], placed neatly on a neutral textured outdoor area rug.
+- Styled minimally with a casually draped linen throw blanket, white ceramic vases, a coffee cup, and a hardcover book on the coffee table.
+
+Environment & Lighting:
+- Bright, warm late-afternoon sunlight casting soft natural shadows across pale stone tiles.
+- Expansive panoramic blue ocean view behind frameless glass railings, modern white stucco villa architecture with black-framed glass doors, and potted olive trees and greenery.
+
+Composition:
+- Slightly elevated 3/4 wide-angle perspective showing every piece clearly without overlapping or cropping.
+- Clean, text-free, no logos, no watermarks, ultra-sharp commercial catalog photography, photorealistic.`
+    },
+    {
+      name: '图 2：坐垫回弹与防滑细节图 (Cushion Resilience & Anti-Slip)',
+      prompt: `An Amazon secondary infographic image (1:1 square, 2000x2000 px) highlighting cushion bounce and anti-slip design for [PRODUCT_NAME].
+
+Main Scene:
+- On a bright, sunlit coastal stone terrace overlooking the sea, a happy young child in neutral beige casual clothes is captured mid-jump with arms raised joyfully above the sofa section of the [PRODUCT_NAME] ([MATERIAL & COLOR]).
+
+Top-Left Typography (Dark espresso serif headline + clean sans-serif subtitle):
+- Headline: "High-Resilience Cushioning"
+- Subtitle: "Engineered for Lasting Bounce & Support"
+
+Top-Right Inset Card:
+- A clean vertical rounded-rectangle inset photo with a thin white border showing a close-up of the child's feet pressing into the plush cushion, visibly demonstrating soft compression and strong support.
+
+Bottom-Left Callout:
+- A circular macro close-up inset with a thin gold-beige border showing [e.g., dotted anti-slip cushion base fabric], connected by a subtle dotted pointer line to the underside of the seat cushion.
+- Extending from the right side of the circle is a semi-transparent white pill-shaped banner with clean dark text:
+  Title: "[e.g., Anti-Slip Base]"
+  Subtext: "[e.g., Keeps cushions securely in place]"
+
+Bright natural daylight, warm coastal luxury aesthetic, 100% English, crisp typography, zero typos, photorealistic.`
+    },
+    {
+      name: '图 3：核心材质与坐垫厚度拼图 (Material & Thickness Split-Screen)',
+      prompt: `An Amazon secondary split-screen material infographic (1:1 square, 2000x2000 px) for [PRODUCT_NAME].
+
+Layout: Vertical split-screen composition (~58% left side, ~42% right side).
+
+Left Section:
+- A rounded-corner close-up lifestyle photograph of the [PRODUCT_NAME] armrest, seat cushion, and tapered leg bathed in warm golden-hour sunlight on a coastal terrace.
+- A crisp white double-headed measurement arrow pointing to the side edge of the seat cushion with bold stylized callout text: "[e.g., 4\\" THICK CUSHION]".
+
+Right Section:
+- Full-height vertical macro close-up photograph of [e.g., natural tan handwoven PE rattan basketweave texture] showing intricate, durable craftsmanship.
+- Top-right elegant white script/italic serif typography with soft drop shadow: "[e.g., Premium Handwoven Rattan]".
+
+Bottom Overlay Typography (Spanning across the lower-left and center-bottom):
+- Bold uppercase white sans-serif lettering with subtle warm-brown outline/shadow:
+  "[e.g., ALL-WEATHER • UV RESISTANT • TEAR RESISTANT]"
+
+Warm editorial lighting, high-contrast macro detail, 100% English, zero typos, photorealistic.`
+    },
+    {
+      name: '图 4：承重结构与工艺卖点图 (Heavy-Duty Structure & Craftsmanship)',
+      prompt: `An Amazon secondary structural craftsmanship infographic (1:1 square, 2000x2000 px) for [PRODUCT_NAME].
+
+Background: Bright, sunlit Mediterranean stone terrace with soft ocean view and olive tree branches in the upper right, softly fading into a clean warm-ivory gradient on the right side for text legibility.
+
+Left Column (~48% width):
+- Top-Left Badge: A dark taupe circular emblem with a subtle dashed inner ring, shield-checkmark icon, and uppercase text "HEAVY DUTY".
+- Mid-Left: A crisp 3/4 view of a single [e.g., corner chair] from the [PRODUCT_NAME] sitting on the stone patio.
+- Bottom-Left Inset: A large circular macro close-up with a dark bronze border showing [e.g., the tapered champagne-gold steel leg and woven wicker corner], with clean white text at the bottom of the circle: "[e.g., Champagne-Gold Steel Legs]".
+
+Right Column (~52% width):
+- Top Headline (Dark charcoal serif): "Built Strong. Built for Living."
+- Subtitle (Clean sans-serif): "Thoughtful craftsmanship for daily outdoor comfort."
+- Four (4) stacked feature rows separated by thin horizontal lines, each with a translucent white circular icon on the left and bold title + 2-line description on the right:
+  1. [Steel Profile Icon] "[e.g., Alloy Steel Base]" — "[e.g., Heavy-duty steel legs finished in rust-proof champagne-gold for lasting outdoor wear.]"
+  2. [Weight/Stability Icon] "[e.g., Robust Stability]" — "[e.g., Modular frame designed to resist shifting and wobbling on uneven ground.]"
+  3. [Foot Pad Icon] "[e.g., Surface-Safe Glides]" — "[e.g., Fitted with non-marking foot caps that protect your patio and deck from scratches.]"
+  4. [Capacity Icon labeled '[e.g., 350 lbs]'] "[e.g., Heavy-Duty Capacity]" — "[e.g., Artisan-engineered frame built to support guests with reliable durability.]"
+
+Clean luxury catalog layout, 100% English, crisp vector icons, zero typos.`
+    },
+    {
+      name: '图 5：模块化自由组合图 (Modular Versatility & Layouts)',
+      prompt: `An Amazon secondary modular layout infographic (1:1 square, 2000x2000 px) for [PRODUCT_NAME].
+
+Layout: Two-column grid with a clean warm-cream sidebar on the left (~36% width) and three (3) equal-height horizontal lifestyle photos stacked vertically on the right (~64% width), separated by thin white borders.
+
+Left Sidebar (Warm off-white background):
+- Top Title (Dark taupe serif): "MODULAR VERSATILITY"
+- Subtitle (Clean sans-serif): "Create Your Ideal Outdoor Setup"
+- Three (3) numbered layout blocks aligned with the right-side photos, each featuring a large serif number ("01", "02", "03") with a vertical accent line, uppercase layout name, and a clean minimalist black-line top-view architectural blueprint:
+  * "01  [e.g., L-SHAPE]" + [Top-view L-shape diagram]
+  * "02  [e.g., U-SHAPE]" + [Top-view U-shape diagram]
+  * "03  [e.g., SEPARATE]" + [Top-view separate seating diagram]
+
+Right Column (3 Stacked Lifestyle Photos of [PRODUCT_NAME]):
+- Top Photo: [PRODUCT_NAME] arranged in an L-shape sectional on a sunlit sea-view terrace with decorative throw pillows.
+- Middle Photo: [PRODUCT_NAME] arranged in a U-shape conversation layout with 3 friends casually relaxing, chatting, and holding drinks on a bright terrace.
+- Bottom Photo: [PRODUCT_NAME] arranged as separate loveseats and armchairs beside a turquoise infinity pool with ocean view.
+
+Cohesive golden-hour Mediterranean lighting across all three scenes, crisp architectural diagrams, 100% English, zero typos.`
+    },
+    {
+      name: '图 6：产品尺寸与规格参数图 (Dimensions & Specifications)',
+      prompt: `An Amazon secondary dimensions and specifications infographic (1:1 square, 2000x2000 px) for [PRODUCT_NAME].
+
+Background: Clean, airy warm-beige studio patio backdrop with soft natural botanical sunlight shadows.
+
+Header Section:
+- Top-Left: Bold dark navy/charcoal sans-serif title "DIMENSIONS & SPECIFICATIONS", subtitle "[e.g., 7-PIECE MODULAR OUTDOOR PATIO SET]", and a small sand-colored pill badge "[e.g., 7 PCS COMPLETE SET]".
+- Top-Right: Two rounded translucent white info cards side-by-side:
+  * Card 1: Box icon + "SHIPPED IN [e.g., 2] PACKAGES" + subtext "Hardware & guide included"
+  * Card 2: Weight icon ("LB") + "[e.g., 350 LBS] WEIGHT CAPACITY" + subtext "Per seat - Heavy-duty steel frame"
+
+Middle Section:
+- Clean 3/4 view of the full [PRODUCT_NAME] set arranged neatly with dark thin double-headed overall dimension arrows above the sections: "[e.g., Approx. 82.6\\"]" and "[e.g., Approx. 50.4\\"]".
+
+Bottom Section (Three equal-width white rounded cards side-by-side):
+- Card 1: Header "[e.g., 2 × CORNER SOFA]" with dark circular badge "×2". Isometric cutout of the corner chair with precise W×D×H arrows ([e.g., 28.7\\" W, 28.7\\" D, 26\\" H]). Bottom caption: "[e.g., Seat Width: 25.2\\" | Cushion: 3.1\\"]".
+- Card 2: Header "[e.g., 4 × ARMLESS SOFA]" with dark circular badge "×4". Isometric cutout of the armless chair with precise W×D×H arrows ([e.g., 25.2\\" W, 28.7\\" D, 26\\" H]). Bottom caption: "[e.g., Thick High-Density Foam]".
+- Card 3: Header "[e.g., 1 × COFFEE TABLE]" with dark circular badge "×1". Isometric cutout of the coffee table with precise W×D×H arrows ([e.g., 25.2\\" W, 25.2\\" D, 13.8\\" H]). Bottom caption: "[e.g., Tempered Glass Top]".
+
+Ultra-clean technical e-commerce layout, accurate arrow alignments, 100% English, zero spelling errors.`
+    },
+    {
+      name: '图 7：品牌氛围场景收尾图 (Brand Lifestyle & Atmosphere)',
+      prompt: `A high-end Amazon brand lifestyle closing image (1:1 square, 2000x2000 px) for [PRODUCT_NAME].
+
+Scene & Styling:
+- The complete [PRODUCT_NAME] ([MATERIAL & COLOR]) arranged in an inviting L-shape with a separate armchair on a textured woven jute rug under a sunlit Mediterranean wooden pergola terrace.
+- Styled warmly with earthy accent throw pillows (olive green, terracotta, warm taupe, and striped), a draped knitted throw blanket, rustic ceramic vases, and a bowl of fresh lemons on the coffee table.
+- Architectural background: Textured warm stucco wall with recessed niches holding firewood, potted olive trees and flowering plants in terracotta planters, and a bright coastal ocean view opening on the right.
+- Golden-hour sunlight filtering through the overhead wooden beams, casting rich architectural shadows across the wall and patio.
+
+Top-Left Typography Overlay:
+- Large, elegant white serif headline: "[e.g., MODULAR LUXURY]"
+- Clean white sans-serif subtitle: "[e.g., 7-Piece All-Weather Wicker Patio Set]"
+- Dark charcoal sans-serif tagline: "[e.g., Flexible Arrangements • Premium Comfort • Timeless Design]"
+
+Editorial interior-design magazine quality, warm natural sunlight, 100% English, zero typos, photorealistic.`
+    },
+    {
+      name: '预留附图 8（选填）',
+      prompt: ''
+    }
+  ];
+
+  db.prepare(`
+    INSERT INTO suite_templates (
+      id, user_id, template_type, name, badge, category, cover_url, description, slots_json, aplus_slots_json, is_system, sort_order
+    )
+    VALUES (?, NULL, 'suite', ?, ?, ?, ?, ?, ?, '[]', 1, 1)
+    ON CONFLICT(id) DO UPDATE SET
+      template_type = excluded.template_type,
+      name = excluded.name,
+      badge = excluded.badge,
+      category = excluded.category,
+      cover_url = excluded.cover_url,
+      description = excluded.description,
+      slots_json = excluded.slots_json,
+      is_system = 1,
+      sort_order = excluded.sort_order,
+      updated_at = datetime('now')
+  `).run(
+    'suite-tpl-outdoor-luxury',
+    '亚马逊轻奢户外 · 7 张完整主附图模板（1:1）',
+    '官方模板',
+    '家居生活',
+    '/tpl-suite-outdoor-luxury.webp',
+    '官方锁定模板（不可修改）：涵盖无文字全景主图、坐垫回弹防滑、材质厚度分屏、承重工艺卖点、模块化组合、尺寸参数与品牌氛围收尾共 7 张 2000×2000 主附图',
+    JSON.stringify(officialOutdoorMainSlots)
+  );
 }
 
 migrateSchema();
@@ -1237,6 +1629,23 @@ function ensureScapiCatalog() {
 }
 
 ensureScapiCatalog();
+
+function ensureDefaultAnnouncement() {
+  const row = db.prepare('SELECT COUNT(*) AS count FROM announcements').get();
+  if ((row?.count || 0) === 0) {
+    db.prepare(`
+      INSERT INTO announcements (id, title, tag, content, is_pinned, author_name)
+      VALUES (?, ?, ?, ?, 1, '系统管理员')
+    `).run(
+      'ann-welcome-default',
+      '【站点上新】欢迎使用闪电空间 AI 创作工作台',
+      '重要通知 · 置顶',
+      '「闪电空间」现已全面支持多引擎 AI 生图、画笔多部位局部精修、一套主图 (1:1)、一套 A+ (21:9) 及多款云端视频生成模型。\n\n管理员可在本页面直接新增、修改、置顶或删除站点公告，方便向全体成员同步最新模型动态、活动通知与使用提醒。'
+    );
+  }
+}
+
+ensureDefaultAnnouncement();
 
 export function isAdminInitialized() {
   const row = db.prepare("SELECT COUNT(*) AS count FROM users WHERE role = 'admin'").get();

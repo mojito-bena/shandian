@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import {
   AlertCircle,
+  Brush,
   Check,
   Copy,
   Download,
@@ -11,6 +12,7 @@ import {
   FolderPlus,
   Heart,
   Image as ImageIcon,
+  ImageOff,
   Layers,
   Loader2,
   Play,
@@ -24,7 +26,7 @@ import {
 } from 'lucide-vue-next';
 import type { GenerationItem, PromptPreset, WorkCategory } from '../types';
 
-export type ModeFilterKey = 'all' | 't2i,i2i' | 'ecom' | 'material' | 'suite' | 't2v,i2v';
+export type ModeFilterKey = 'all' | 't2i,i2i' | 'ecom' | 'material' | 'suite' | 'aplus' | 't2v' | 'i2v' | 't2v,i2v';
 
 const props = defineProps<{
   items: GenerationItem[];
@@ -32,6 +34,7 @@ const props = defineProps<{
   loading: boolean;
   fullWidth?: boolean;
   showCategoryBar?: boolean;
+  isVideoWorksView?: boolean;
   isFavoritesView?: boolean;
   categories?: WorkCategory[];
   selectedModeFilter?: ModeFilterKey;
@@ -45,6 +48,7 @@ const emit = defineEmits<{
   (e: 'favorite', item: GenerationItem): void;
   (e: 'retry', item: GenerationItem): void;
   (e: 'delete', item: GenerationItem): void;
+  (e: 'openBrush', payload: { url: string; title?: string }): void;
   (e: 'usePreset', preset: PromptPreset): void;
   (e: 'update:selectedModeFilter', val: ModeFilterKey): void;
   (e: 'update:selectedCategoryId', val: string): void;
@@ -54,14 +58,22 @@ const emit = defineEmits<{
   (e: 'assignCategory', payload: { item: GenerationItem; categoryId: string | null }): void;
 }>();
 
-const modeFilters: { id: ModeFilterKey; label: string }[] = [
-  { id: 'all', label: '全部来源' },
+const imageModeFilters: { id: ModeFilterKey; label: string }[] = [
+  { id: 'all', label: '全部图片' },
   { id: 't2i,i2i', label: '文生图 / 图生图' },
   { id: 'ecom', label: '电商生图' },
   { id: 'material', label: '材质替换' },
   { id: 'suite', label: '一套主图' },
-  { id: 't2v,i2v', label: '视频创作' }
+  { id: 'aplus', label: '一套A+' }
 ];
+
+const videoModeFilters: { id: ModeFilterKey; label: string }[] = [
+  { id: 'all', label: '全部视频' },
+  { id: 't2v', label: '文生视频' },
+  { id: 'i2v', label: '图生视频' }
+];
+
+const modeFilters = computed(() => (props.isVideoWorksView ? videoModeFilters : imageModeFilters));
 
 const colorOptions = [
   { id: 'indigo', label: '靛蓝', dot: 'bg-indigo-500', badge: 'bg-indigo-500/90 text-white' },
@@ -80,6 +92,13 @@ const categoryForm = reactive({
 });
 
 const openMenuItemId = ref<string | null>(null);
+const reloadTokens = reactive<Record<string, number>>({});
+const imgLoadFailed = reactive<Record<string, boolean>>({});
+
+function reloadCardImage(item: GenerationItem) {
+  imgLoadFailed[item.id] = false;
+  reloadTokens[item.id] = Date.now();
+}
 
 const categoryList = computed(() => props.categories || []);
 const activeModeFilter = computed(() => props.selectedModeFilter || 'all');
@@ -175,55 +194,55 @@ function downloadItem(item: GenerationItem) {
 </script>
 
 <template>
-  <section class="flex-1 overflow-y-auto bg-white p-4 transition-colors duration-200 dark:bg-[#0c101a] lg:p-6">
-    <!-- Top Function & Custom Category Filter Bar (shown in All Works) -->
+  <section class="studio-dot-canvas flex-1 overflow-y-auto bg-slate-100/45 p-4 transition-colors duration-200 dark:bg-[#080b12] lg:p-5">
+    <!-- Top Function & Custom Category Capsule Filter Bar (shown in All Works) -->
     <div
       v-if="props.showCategoryBar"
-      class="mb-4 space-y-2.5 rounded-2xl border border-slate-200/90 bg-slate-50/75 p-3.5 dark:border-slate-700/70 dark:bg-[#111827]"
+      class="mb-4 space-y-2.5 rounded-3xl border border-slate-200/85 bg-white/92 p-4 shadow-2xs backdrop-blur-md dark:border-white/[0.08] dark:bg-[#0e1320]/92"
     >
       <!-- Row 1: Function Source Filter -->
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-1.5">
-          <span class="mr-1 flex items-center gap-1 text-xs font-semibold text-slate-700 dark:text-slate-200">
+          <span class="mr-1 flex items-center gap-1 text-xs font-extrabold text-slate-800 dark:text-slate-100">
             <Filter class="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-300" />
-            <span>功能来源：</span>
+            <span>来源筛选</span>
           </span>
           <button
             v-for="mf in modeFilters"
             :key="mf.id"
             type="button"
             @click="emit('update:selectedModeFilter', mf.id)"
-            class="rounded-lg border px-2.5 py-1 text-xs font-medium transition"
+            class="rounded-full border px-3 py-1 text-xs font-bold transition"
             :class="
               activeModeFilter === mf.id
-                ? 'border-indigo-500 bg-indigo-500 text-white shadow-xs'
-                : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:text-indigo-700 dark:border-slate-700 dark:bg-[#161e30] dark:text-slate-200 dark:hover:border-indigo-400/70 dark:hover:text-white'
+                ? 'border-indigo-500 bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-xs'
+                : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-white hover:text-indigo-700 dark:border-white/[0.08] dark:bg-[#161e30] dark:text-slate-200 dark:hover:border-indigo-400/70'
             "
           >
             {{ mf.label }}
           </button>
         </div>
 
-        <span class="text-xs font-medium text-slate-500 dark:text-slate-300">
-          共 {{ props.items.length }} 个作品
+        <span class="rounded-full bg-slate-100 px-3 py-1 font-mono text-xs font-bold text-slate-600 dark:bg-white/[0.06] dark:text-slate-300">
+          共 {{ props.items.length }} {{ props.isVideoWorksView ? '条视频作品' : '张图片作品' }}
         </span>
       </div>
 
       <!-- Row 2: User Custom Categories -->
-      <div class="flex flex-wrap items-center gap-1.5 border-t border-slate-200/80 pt-2.5 dark:border-slate-700/70">
-        <span class="mr-1 flex items-center gap-1 text-xs font-semibold text-slate-700 dark:text-slate-200">
+      <div class="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2.5 dark:border-white/[0.07]">
+        <span class="mr-1 flex items-center gap-1 text-xs font-extrabold text-slate-800 dark:text-slate-100">
           <Layers class="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-300" />
-          <span>自定义分类：</span>
+          <span>归档分类</span>
         </span>
 
         <button
           type="button"
           @click="emit('update:selectedCategoryId', 'all')"
-          class="rounded-lg border px-2.5 py-1 text-xs font-medium transition"
+          class="rounded-full border px-3 py-1 text-xs font-bold transition"
           :class="
             activeCategoryId === 'all'
               ? 'border-indigo-500 bg-indigo-50 text-indigo-700 ring-1 ring-indigo-300/60 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
-              : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 dark:border-slate-700 dark:bg-[#161e30] dark:text-slate-200 dark:hover:border-indigo-400/60'
+              : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-white dark:border-white/[0.08] dark:bg-[#161e30] dark:text-slate-200'
           "
         >
           全部分类
@@ -232,11 +251,11 @@ function downloadItem(item: GenerationItem) {
         <button
           type="button"
           @click="emit('update:selectedCategoryId', 'uncategorized')"
-          class="rounded-lg border px-2.5 py-1 text-xs font-medium transition"
+          class="rounded-full border px-3 py-1 text-xs font-bold transition"
           :class="
             activeCategoryId === 'uncategorized'
               ? 'border-indigo-500 bg-indigo-50 text-indigo-700 ring-1 ring-indigo-300/60 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
-              : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 dark:border-slate-700 dark:bg-[#161e30] dark:text-slate-200 dark:hover:border-indigo-400/60'
+              : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-white dark:border-white/[0.08] dark:bg-[#161e30] dark:text-slate-200'
           "
         >
           未分类
@@ -245,17 +264,17 @@ function downloadItem(item: GenerationItem) {
         <div
           v-for="cat in categoryList"
           :key="cat.id"
-          class="group/cat inline-flex items-center rounded-lg border transition"
+          class="group/cat inline-flex items-center rounded-full border transition"
           :class="
             activeCategoryId === cat.id
               ? 'border-indigo-500 bg-indigo-50 text-indigo-800 ring-1 ring-indigo-300/60 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
-              : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 dark:border-slate-700 dark:bg-[#161e30] dark:text-slate-200 dark:hover:border-indigo-400/60'
+              : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-white dark:border-white/[0.08] dark:bg-[#161e30] dark:text-slate-200'
           "
         >
           <button
             type="button"
             @click="emit('update:selectedCategoryId', cat.id)"
-            class="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium"
+            class="flex items-center gap-1.5 px-3 py-1 text-xs font-bold"
           >
             <span class="h-2 w-2 rounded-full" :class="getColorMeta(cat.color).dot" />
             <span>{{ cat.name }}</span>
@@ -273,7 +292,7 @@ function downloadItem(item: GenerationItem) {
             type="button"
             title="删除分类（不删除图片）"
             @click.stop="emit('deleteCategory', cat)"
-            class="pr-1.5 py-1 text-slate-400 opacity-0 transition hover:text-rose-500 group-hover/cat:opacity-100 dark:hover:text-rose-400"
+            class="pr-2 py-1 text-slate-400 opacity-0 transition hover:text-rose-500 group-hover/cat:opacity-100 dark:hover:text-rose-400"
           >
             <X class="h-3 w-3" />
           </button>
@@ -282,7 +301,7 @@ function downloadItem(item: GenerationItem) {
         <button
           type="button"
           @click="openCreateCategoryModal"
-          class="inline-flex items-center gap-1 rounded-lg border border-dashed border-indigo-400 bg-indigo-50/70 px-2.5 py-1 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-400/70 dark:bg-indigo-500/20 dark:text-indigo-200 dark:hover:bg-indigo-500/35"
+          class="inline-flex items-center gap-1 rounded-full border border-dashed border-indigo-400 bg-indigo-50/70 px-3 py-1 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-400/70 dark:bg-indigo-500/20 dark:text-indigo-200"
         >
           <Plus class="h-3.5 w-3.5" />
           <span>新建分类</span>
@@ -293,13 +312,13 @@ function downloadItem(item: GenerationItem) {
     <!-- Favorites Header Bar (when in Favorites full-width view) -->
     <div
       v-else-if="props.isFavoritesView"
-      class="mb-4 flex items-center justify-between rounded-2xl border border-slate-200/90 bg-slate-50/75 px-4 py-3 dark:border-slate-700/70 dark:bg-[#111827]"
+      class="mb-4 flex items-center justify-between rounded-3xl border border-slate-200/85 bg-white/92 px-5 py-3.5 shadow-2xs backdrop-blur-md dark:border-white/[0.08] dark:bg-[#0e1320]/92"
     >
       <div class="flex items-center gap-2">
         <Heart class="h-4 w-4 fill-rose-500 text-rose-500" />
-        <h2 class="text-sm font-semibold text-slate-900 dark:text-white">我的收藏作品</h2>
+        <h2 class="text-sm font-extrabold text-slate-900 dark:text-white">我的精选收藏作品</h2>
       </div>
-      <span class="text-xs font-medium text-slate-500 dark:text-slate-300">
+      <span class="rounded-full bg-rose-50 px-3 py-1 font-mono text-xs font-bold text-rose-600 dark:bg-rose-500/15 dark:text-rose-300">
         共 {{ props.items.length }} 张收藏图片
       </span>
     </div>
@@ -347,7 +366,9 @@ function downloadItem(item: GenerationItem) {
             ? '在「图片」或「全部作品」中点击作品上的爱心图标即可收藏到这里。'
             : props.showCategoryBar && (activeModeFilter !== 'all' || activeCategoryId !== 'all')
               ? '可以切换上方功能来源或自定义分类，或在作品卡片右下角点击分类图标将图片归入该分类。'
-              : '在「图片」、「电商生图」、「材质替换」或「一套主图」中生成作品后，所有成品都会自动汇总在这里。'
+              : props.isVideoWorksView
+                ? '在「视频」工作台使用 Seedance / Wan3.0 / HappyWan / MiniMax H3 / grok_imagine 等模型生成视频后，所有视频作品都会自动汇总在这里。'
+                : '在「图片」、「电商生图」、「材质替换」、「一套主图」或「一套A+」中生成作品后，所有图片成品都会自动汇总在这里。'
         }}
       </p>
 
@@ -401,9 +422,11 @@ function downloadItem(item: GenerationItem) {
       v-else
       class="grid"
       :class="
-        props.fullWidth
-          ? 'grid-cols-2 gap-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8'
-          : 'grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
+        props.isVideoWorksView
+          ? 'grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5'
+          : props.fullWidth
+            ? 'grid-cols-2 gap-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8'
+            : 'grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
       "
     >
       <article
@@ -417,7 +440,7 @@ function downloadItem(item: GenerationItem) {
         <div
           class="relative w-full overflow-hidden rounded-t-2xl bg-slate-100 dark:bg-[#0a0d14]"
           :class="[
-            props.fullWidth ? 'aspect-square' : 'aspect-[4/3]',
+            props.isVideoWorksView ? 'aspect-video' : props.fullWidth ? 'aspect-square' : 'aspect-[4/3]',
             { 'cursor-pointer': item.status === 'succeeded' }
           ]"
           @click="item.status === 'succeeded' && emit('preview', item)"
@@ -497,11 +520,30 @@ function downloadItem(item: GenerationItem) {
               playsinline
               class="h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]"
             />
+            <div
+              v-else-if="imgLoadFailed[item.id]"
+              @click.stop
+              class="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-amber-50/80 p-3 text-center dark:bg-amber-500/10"
+            >
+              <ImageOff class="h-5 w-5 text-amber-500" />
+              <span class="text-[10px] font-semibold text-slate-700 dark:text-slate-200">图片读取失败</span>
+              <button
+                type="button"
+                @click.stop="reloadCardImage(item)"
+                class="flex items-center gap-1 rounded-lg bg-indigo-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-indigo-500"
+              >
+                <RefreshCw class="h-2.5 w-2.5" />
+                <span>刷新重读</span>
+              </button>
+            </div>
             <img
               v-else
-              :src="`${item.output_url}${item.output_url.includes('?') ? '&' : '?'}v=${encodeURIComponent(item.updated_at || item.id)}`"
+              :key="`${item.id}-${reloadTokens[item.id] || 0}`"
+              :src="`${item.output_url}${item.output_url.includes('?') ? '&' : '?'}v=${encodeURIComponent(item.updated_at || item.id)}${reloadTokens[item.id] ? `&reload=${reloadTokens[item.id]}` : ''}`"
               :alt="item.prompt"
               loading="lazy"
+              @load="imgLoadFailed[item.id] = false"
+              @error="imgLoadFailed[item.id] = true"
               class="h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]"
             />
 
@@ -533,6 +575,12 @@ function downloadItem(item: GenerationItem) {
                 套图
               </span>
               <span
+                v-else-if="item.mode === 'aplus'"
+                class="rounded-full bg-emerald-600/95 px-1.5 py-0.5 text-[9px] font-medium text-white backdrop-blur"
+              >
+                A+
+              </span>
+              <span
                 v-if="item.category_name"
                 class="rounded-full px-1.5 py-0.5 text-[9px] font-medium backdrop-blur"
                 :class="getColorMeta(item.category_color).badge"
@@ -553,6 +601,24 @@ function downloadItem(item: GenerationItem) {
             <div
               class="absolute right-2 top-2 flex items-center gap-1 opacity-0 transition group-hover:opacity-100"
             >
+              <button
+                v-if="item.media_type === 'image'"
+                type="button"
+                title="画笔涂鸦复用"
+                @click.stop="emit('openBrush', { url: item.output_url, title: item.prompt.slice(0, 18) })"
+                class="rounded-lg bg-amber-500/90 p-1.5 text-slate-950 backdrop-blur transition hover:bg-amber-400"
+              >
+                <Brush class="h-3.5 w-3.5" />
+              </button>
+              <button
+                v-if="item.media_type === 'image'"
+                type="button"
+                title="刷新重新读取图片"
+                @click.stop="reloadCardImage(item)"
+                class="rounded-lg bg-black/65 p-1.5 text-slate-200 backdrop-blur transition hover:bg-black/85 hover:text-white"
+              >
+                <RefreshCw class="h-3.5 w-3.5" />
+              </button>
               <button
                 type="button"
                 title="收藏"

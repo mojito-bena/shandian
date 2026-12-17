@@ -2,6 +2,8 @@
 import { computed, ref, watch } from 'vue';
 import {
   AlertTriangle,
+  Bookmark,
+  Brush,
   Check,
   ChevronDown,
   ChevronUp,
@@ -13,13 +15,14 @@ import {
   Plus,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Upload,
   Wand2,
   X
 } from 'lucide-vue-next';
 import { api } from '../api/client';
 import { getModelUnitCredits } from '../utils/avatar';
-import type { CreationMode, CreateGenerationPayload, PromptPreset, StudioModel } from '../types';
+import type { BrushDraftItem, CreationMode, CreateGenerationPayload, PromptPreset, StudioModel } from '../types';
 
 const DEFAULT_MAX_I2I_REFS = 8;
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif|jfif)$/i;
@@ -31,14 +34,6 @@ function makeIdempotencyKey() {
   return `idem-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-const FORMAT_LABELS: Record<string, string> = {
-  png: 'PNG',
-  jpeg: 'JPEG',
-  webp: 'WEBP',
-  gif: 'GIF',
-  svg: 'SVG'
-};
-
 function isImageFile(file: File) {
   return Boolean(file.type?.startsWith('image/')) || IMAGE_EXT_RE.test(file.name || '');
 }
@@ -49,22 +44,25 @@ const props = defineProps<{
   submitting: boolean;
   isAdmin?: boolean;
   userCredits?: number;
+  brushDrafts?: BrushDraftItem[];
 }>();
 
 const emit = defineEmits<{
   (e: 'submit', payload: CreateGenerationPayload): void;
   (e: 'openSettings'): void;
   (e: 'openUserCenter'): void;
+  (e: 'openBrush', payload: { url: string; title?: string }): void;
+  (e: 'deleteBrushDraft', id: string): void;
   (e: 'notify', payload: { type: 'success' | 'error' | 'info'; message: string }): void;
 }>();
 
-const mode = ref<Exclude<CreationMode, 'ecom' | 'material'>>('t2i');
+const mode = ref<Exclude<CreationMode, 'ecom' | 'material' | 'suite' | 'aplus'>>('t2i');
 const selectedModelId = ref<string>('');
 const prompt = ref<string>('');
 const negativePrompt = ref<string>('');
 const aspectRatio = ref<string>('1:1');
 const resolution = ref<string>('1K');
-const outputFormat = ref<string>('png');
+const outputFormat = ref<string>('jpeg');
 const duration = ref<number>(5);
 const count = ref<number>(1);
 const seed = ref<string>('');
@@ -76,12 +74,9 @@ const i2iReferenceImages = ref<string[]>([]);
 
 const showAdvanced = ref<boolean>(false);
 const optimizing = ref<boolean>(false);
-const uploading = ref<boolean>(false);
 const uploadingI2i = ref<boolean>(false);
-const isDragging = ref<boolean>(false);
 const isDraggingI2i = ref<boolean>(false);
 
-const fileInputRef = ref<HTMLInputElement | null>(null);
 const i2iFileInputRef = ref<HTMLInputElement | null>(null);
 
 const isVideoMode = computed(() => mode.value === 't2v' || mode.value === 'i2v');
@@ -121,13 +116,14 @@ const availableResolutions = computed(() => {
   return list && list.length > 0 ? list : ['1K'];
 });
 
-const availableFormats = computed(() => {
-  const list = (currentModel.value?.capabilities?.formats || []).filter((f) => f !== 'auto');
-  return list.length > 0 ? list : ['png'];
-});
-
-function getFormatLabel(fmt: string) {
-  return currentModel.value?.capabilities?.formatLabels?.[fmt] || FORMAT_LABELS[fmt] || fmt.toUpperCase();
+function pickPreferredImageFormat(model?: StudioModel): string {
+  const cleanFormats = (model?.capabilities?.formats || [])
+    .map((f) => f.toLowerCase())
+    .filter((f) => f && f !== 'auto');
+  if (cleanFormats.includes('jpeg')) return 'jpeg';
+  if (cleanFormats.includes('jpg')) return 'jpg';
+  if (cleanFormats.includes('png')) return 'png';
+  return cleanFormats[0] || 'png';
 }
 
 type ModelLogoBrand = 'openai-flare' | 'openai-sunburst' | 'openai' | 'seedream' | 'nanobanana-pro' | 'nanobanana' | 'generic';
@@ -170,14 +166,10 @@ watch(
   (model) => {
     if (!model || isVideoMode.value) return;
     const cap = model.capabilities;
+    outputFormat.value = pickPreferredImageFormat(model);
     if (!cap) return;
     if (cap.resolutions?.length && !cap.resolutions.includes(resolution.value)) {
       resolution.value = cap.defaultResolution || cap.resolutions[0] || '1K';
-    }
-    const cleanFormats = (cap.formats || []).filter((f) => f !== 'auto');
-    if (cleanFormats.length && !cleanFormats.includes(outputFormat.value)) {
-      const preferred = cap.defaultFormat && cap.defaultFormat !== 'auto' ? cap.defaultFormat : cleanFormats[0];
-      outputFormat.value = preferred || 'png';
     }
     if (cap.aspectRatios?.length && !cap.aspectRatios.includes(aspectRatio.value)) {
       aspectRatio.value = cap.defaultAspectRatio || cap.aspectRatios[0] || '1:1';
@@ -186,11 +178,9 @@ watch(
   { immediate: true }
 );
 
-const modeTabs: { id: Exclude<CreationMode, 'ecom' | 'material'>; label: string; icon: any }[] = [
+const modeTabs: { id: Exclude<CreationMode, 'ecom' | 'material' | 'suite' | 'aplus'>; label: string; icon: any }[] = [
   { id: 't2i', label: '文生图', icon: ImageIcon },
-  { id: 'i2i', label: '图生图', icon: ImagePlus },
-  { id: 't2v', label: '文生视频', icon: Film },
-  { id: 'i2v', label: '图生视频', icon: Wand2 }
+  { id: 'i2i', label: '图生图', icon: ImagePlus }
 ];
 
 const allAspectRatioOptions = [
@@ -217,7 +207,6 @@ const aspectRatios = computed(() => {
   return matched.length > 0 ? matched : allAspectRatioOptions.slice(1, 7);
 });
 
-const durations = [5, 8, 10];
 const batchCounts = [1, 2, 4];
 
 async function handleOptimizePrompt() {
@@ -242,37 +231,6 @@ async function handleOptimizePrompt() {
   } finally {
     optimizing.value = false;
   }
-}
-
-// Single reference upload (i2v)
-async function uploadFile(file: File) {
-  if (!isImageFile(file)) {
-    emit('notify', { type: 'error', message: '仅支持上传图片格式（PNG / JPG / WEBP / GIF 等）' });
-    return;
-  }
-  uploading.value = true;
-  try {
-    const res = await api.uploadReferenceImage(file);
-    referenceImageUrl.value = res.url;
-    emit('notify', { type: 'success', message: '首帧参考图上传成功' });
-  } catch (err: any) {
-    emit('notify', { type: 'error', message: err.message || '参考图上传失败' });
-  } finally {
-    uploading.value = false;
-  }
-}
-
-function onFileChange(e: Event) {
-  const input = e.target as HTMLInputElement;
-  const file = input.files?.[0];
-  if (file) uploadFile(file);
-  input.value = '';
-}
-
-function onDrop(e: DragEvent) {
-  isDragging.value = false;
-  const file = e.dataTransfer?.files?.[0];
-  if (file) uploadFile(file);
 }
 
 // Multi reference upload (i2i, up to 8 images)
@@ -396,12 +354,19 @@ function loadFromParams(params: {
   reference_images?: string[];
   model_id?: string;
 }) {
-  if (params.mode && params.mode !== 'ecom' && params.mode !== 'material') mode.value = params.mode;
+  if (
+    params.mode &&
+    params.mode !== 'ecom' &&
+    params.mode !== 'material' &&
+    params.mode !== 'suite' &&
+    params.mode !== 'aplus'
+  ) {
+    mode.value = params.mode;
+  }
   if (params.prompt !== undefined) prompt.value = params.prompt;
   if (params.negative_prompt !== undefined) negativePrompt.value = params.negative_prompt;
   if (params.aspect_ratio) aspectRatio.value = params.aspect_ratio;
   if (params.resolution) resolution.value = params.resolution;
-  if (params.output_format) outputFormat.value = params.output_format;
   if (params.duration) duration.value = params.duration;
   if (params.seed !== undefined) seed.value = params.seed;
 
@@ -420,9 +385,10 @@ function loadFromParams(params: {
   if (params.model_id && props.models.some((m) => m.id === params.model_id)) {
     selectedModelId.value = params.model_id;
   }
+  outputFormat.value = pickPreferredImageFormat(currentModel.value);
 }
 
-function addAsI2iReference(url: string) {
+function addAsI2iReference(url: string, regionalPrompt?: string) {
   if (!url) return;
   mode.value = 'i2i';
   const limit = maxI2iRefs.value;
@@ -433,6 +399,9 @@ function addAsI2iReference(url: string) {
       i2iReferenceImages.value = [...i2iReferenceImages.value, url];
     }
   }
+  if (regionalPrompt && regionalPrompt.trim()) {
+    prompt.value = regionalPrompt.trim();
+  }
 }
 
 defineExpose({ loadFromParams, addAsI2iReference });
@@ -440,21 +409,21 @@ defineExpose({ loadFromParams, addAsI2iReference });
 
 <template>
   <aside
-    class="flex w-full shrink-0 flex-col border-b border-slate-200/80 bg-white transition-colors duration-200 dark:border-white/[0.07] dark:bg-[#0e121b] lg:h-[calc(100vh-4rem)] lg:w-[390px] lg:border-b-0 lg:border-r"
+    class="flex w-full shrink-0 flex-col border-b border-slate-200/80 bg-slate-50/55 transition-colors duration-200 dark:border-white/[0.07] dark:bg-[#0c101a] lg:h-full lg:w-[392px] lg:border-b-0 lg:border-r"
   >
-    <div class="flex-1 space-y-5 overflow-y-auto p-4 lg:p-5">
-      <!-- Mode Switcher (4 classic studio modes) -->
-      <div class="grid grid-cols-4 gap-1 rounded-xl border border-slate-200/90 bg-slate-100/80 p-1 dark:border-slate-700/80 dark:bg-[#111726]">
+    <div class="flex-1 space-y-3.5 overflow-y-auto p-3.5 lg:p-4">
+      <!-- Floating Capsule Mode Switcher (文生图 / 图生图) -->
+      <div class="grid grid-cols-2 gap-1 rounded-full border border-slate-200/90 bg-white p-1 shadow-2xs dark:border-white/[0.08] dark:bg-[#131929]">
         <button
           v-for="tab in modeTabs"
           :key="tab.id"
           type="button"
           @click="mode = tab.id"
-          class="flex flex-col items-center justify-center gap-1 rounded-lg py-2 text-xs font-semibold transition-all"
+          class="flex items-center justify-center gap-1.5 rounded-full py-1.5 text-xs font-bold transition-all"
           :class="
             mode === tab.id
-              ? 'bg-white text-indigo-700 shadow-sm ring-1 ring-slate-300/90 dark:bg-indigo-500/35 dark:text-white dark:shadow-sm dark:ring-indigo-300/60'
-              : 'text-slate-700 hover:bg-white/80 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-white/[0.07] dark:hover:text-white'
+              ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm'
+              : 'text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white'
           "
         >
           <component :is="tab.icon" class="h-3.5 w-3.5" />
@@ -462,10 +431,10 @@ defineExpose({ loadFromParams, addAsI2iReference });
         </button>
       </div>
 
-      <!-- Video Modes (文生视频 / 图生视频): Coming Soon Notice -->
+      <!-- Video Modes Fallback Notice -->
       <div
         v-if="isVideoMode"
-        class="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300/90 bg-slate-50/80 px-6 py-16 text-center dark:border-white/[0.12] dark:bg-white/[0.02]"
+        class="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300/90 bg-white px-6 py-16 text-center dark:border-white/[0.12] dark:bg-white/[0.02]"
       >
         <div
           class="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-50 to-indigo-50 ring-1 ring-amber-200/80 dark:from-indigo-500/15 dark:to-amber-500/15 dark:ring-white/15"
@@ -479,570 +448,482 @@ defineExpose({ loadFromParams, addAsI2iReference });
       </div>
 
       <template v-else>
-      <!-- Model Selector -->
-      <div class="space-y-2.5">
-        <div class="flex items-center justify-between">
-          <label class="text-xs font-semibold text-slate-800 dark:text-slate-100">生成模型</label>
-          <button
-            v-if="props.isAdmin"
-            type="button"
-            @click="emit('openSettings')"
-            class="text-xs font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-300 dark:hover:text-white"
-          >
-            + 管理中转站模型
-          </button>
-        </div>
-
-        <!-- Compact Clickable Model Cards Grid with Brand Logos -->
-        <div class="grid max-h-[240px] grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
-          <button
-            v-for="m in availableModels"
-            :key="m.id"
-            type="button"
-            @click="selectedModelId = m.id"
-            class="group relative flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left transition-all"
-            :class="
-              selectedModelId === m.id
-                ? 'border-indigo-500 bg-indigo-50 shadow-2xs ring-1 ring-indigo-400/60 dark:border-indigo-400 dark:bg-indigo-500/30 dark:ring-indigo-300/60'
-                : 'border-slate-300/80 bg-white hover:border-indigo-400 hover:bg-indigo-50/40 dark:border-slate-700/80 dark:bg-[#161e30] dark:hover:border-indigo-400/70 dark:hover:bg-[#1e2942]'
-            "
-            :title="m.display_name"
-          >
-            <!-- Per-Model Brand Logo Badge -->
-            <span
-              class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md shadow-2xs"
-              :class="
-                getModelLogoBrand(m) === 'openai-flare'
-                  ? 'bg-gradient-to-br from-amber-500 to-orange-600 text-white'
-                  : getModelLogoBrand(m) === 'openai-sunburst'
-                    ? 'bg-gradient-to-br from-orange-400 via-rose-500 to-amber-500 text-white'
-                    : getModelLogoBrand(m) === 'openai'
-                      ? 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white'
-                      : getModelLogoBrand(m) === 'seedream'
-                        ? 'bg-gradient-to-br from-sky-500 via-blue-600 to-violet-600 text-white'
-                        : getModelLogoBrand(m) === 'nanobanana-pro'
-                          ? 'bg-gradient-to-br from-yellow-400 via-amber-400 to-orange-500 text-slate-950'
-                          : getModelLogoBrand(m) === 'nanobanana'
-                            ? 'bg-gradient-to-br from-yellow-300 to-amber-400 text-slate-950'
-                            : 'bg-gradient-to-br from-indigo-500 to-violet-600 text-white'
-              "
+        <!-- CARD 1: Prompt-First Creative Composer -->
+        <div class="space-y-2.5 rounded-2xl border border-slate-200/85 bg-white p-3.5 shadow-2xs dark:border-white/[0.08] dark:bg-[#121726]">
+          <div class="flex items-center justify-between">
+            <label class="flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-slate-100">
+              <Sparkles class="h-3.5 w-3.5 text-indigo-500" />
+              <span>创意画面描述 (Prompt)</span>
+            </label>
+            <button
+              type="button"
+              :disabled="optimizing"
+              @click="handleOptimizePrompt"
+              class="flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-600 transition hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-400/30 dark:bg-indigo-500/15 dark:text-indigo-200"
             >
-              <!-- OpenAI / GPT Image Blossom Knot Logo -->
-              <svg
-                v-if="
-                  getModelLogoBrand(m) === 'openai' ||
-                  getModelLogoBrand(m) === 'openai-flare' ||
-                  getModelLogoBrand(m) === 'openai-sunburst'
-                "
-                class="h-3.5 w-3.5"
-                viewBox="0 0 24 24"
-                fill="currentColor"
-                aria-hidden="true"
-              >
-                <path
-                  d="M22.28 9.82a5.98 5.98 0 0 0-.52-4.91 6.05 6.05 0 0 0-6.51-2.9A6.07 6.07 0 0 0 4.98 4.18a5.98 5.98 0 0 0-4 2.9 6.05 6.05 0 0 0 .74 7.1 5.98 5.98 0 0 0 .51 4.91 6.05 6.05 0 0 0 6.51 2.9A5.98 5.98 0 0 0 13.26 24a6.06 6.06 0 0 0 5.77-4.21 5.99 5.99 0 0 0 4-2.9 6.06 6.06 0 0 0-.75-7.07ZM13.26 22.43a4.48 4.48 0 0 1-2.88-1.04l.14-.08 4.78-2.76a.8.8 0 0 0 .39-.68v-6.74l2.02 1.17a.07.07 0 0 1 .04.05v5.58a4.5 4.5 0 0 1-4.49 4.5Zm-9.66-4.13a4.47 4.47 0 0 1-.53-3.01l.14.08 4.78 2.76a.77.77 0 0 0 .78 0l5.84-3.37v2.33a.08.08 0 0 1-.03.06l-4.84 2.79a4.5 4.5 0 0 1-6.14-1.64ZM2.34 7.9a4.49 4.49 0 0 1 2.37-1.97V11.6a.77.77 0 0 0 .39.68l5.81 3.35-2.02 1.17a.08.08 0 0 1-.07 0l-4.83-2.79A4.5 4.5 0 0 1 2.34 7.9Zm16.6 3.86-5.83-3.37 2.02-1.16a.08.08 0 0 1 .07 0l4.83 2.79a4.49 4.49 0 0 1-.68 8.1v-5.68a.79.79 0 0 0-.41-.68Zm2.01-3.02-.14-.09-4.77-2.78a.78.78 0 0 0-.79 0L9.41 9.23V6.9a.07.07 0 0 1 .03-.06l4.83-2.79a4.5 4.5 0 0 1 6.68 4.66ZM8.31 12.86 6.29 11.7a.08.08 0 0 1-.04-.06V6.07a4.5 4.5 0 0 1 7.38-3.45l-.14.08-4.78 2.76a.8.8 0 0 0-.39.68Zm1.1-2.37 2.6-1.5 2.6 1.5v3l-2.6 1.5-2.6-1.5Z"
-                />
-              </svg>
+              <Loader2 v-if="optimizing" class="h-3 w-3 animate-spin" />
+              <Wand2 v-else class="h-3 w-3" />
+              <span>AI 润色</span>
+            </button>
+          </div>
 
-              <!-- Seedream Prism Star / Seed Petal Logo -->
-              <svg
-                v-else-if="getModelLogoBrand(m) === 'seedream'"
-                class="h-3.5 w-3.5"
-                viewBox="0 0 24 24"
-                fill="currentColor"
-                aria-hidden="true"
-              >
-                <path
-                  d="M12 2c1.6 4.7 5.3 8.4 10 10-4.7 1.6-8.4 5.3-10 10-1.6-4.7-5.3-8.4-10-10 4.7-1.6 8.4-5.3 10-10Z"
-                />
-                <circle cx="12" cy="12" r="2.6" fill="#0ea5e9" />
-              </svg>
+          <textarea
+            v-model="prompt"
+            rows="4"
+            @keydown="onKeydown"
+            placeholder="描述画面主体、商业光影、构图角度与材质氛围，例如：极简暖白大理石展台上的无线降噪耳机，柔和晨光轮廓，8K商业棚拍..."
+            class="w-full resize-none rounded-xl border border-slate-200/90 bg-slate-50/75 p-2.5 text-xs leading-relaxed text-slate-900 placeholder-slate-400 outline-none transition focus:border-indigo-400 focus:bg-white dark:border-white/[0.09] dark:bg-[#0d121f] dark:text-slate-100 dark:placeholder-slate-500"
+          />
 
-              <!-- Nano Banana Stylized Banana + Gemini Sparkle Logo -->
-              <svg
-                v-else-if="getModelLogoBrand(m) === 'nanobanana-pro' || getModelLogoBrand(m) === 'nanobanana'"
-                class="h-4 w-4"
-                viewBox="0 0 24 24"
-                fill="none"
-                aria-hidden="true"
-              >
-                <path
-                  d="M17.2 4.3c.9 3.6-.1 7.9-3.1 10.9-2.8 2.8-6.7 3.9-10.1 3.2-.5-.1-.7.6-.3.9 3.8 2.8 9.4 2.4 13.1-1.3 3.7-3.7 4.2-9.2 1.6-13.2-.3-.5-1.3-.9-1.2-.5Z"
-                  fill="currentColor"
-                />
-                <path
-                  d="M18.6 3.2l.8 1.5-1.5.7-.6-1.4 1.3-.8Z"
-                  fill="currentColor"
-                />
-                <path
-                  d="M7.8 5.2l.9 2.2 2.2.9-2.2.9-.9 2.2-.9-2.2-2.2-.9 2.2-.9.9-2.2Z"
-                  fill="currentColor"
-                />
-              </svg>
+          <div v-if="filteredPresets.length" class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[10px] font-semibold text-slate-400">灵感快填：</span>
+            <button
+              v-for="p in filteredPresets"
+              :key="p.title"
+              type="button"
+              @click="applyPreset(p)"
+              class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300"
+            >
+              {{ p.title }}
+            </button>
+          </div>
 
-              <!-- Generic AI Model Logo -->
-              <Sparkles v-else class="h-3.5 w-3.5" />
-            </span>
-
-            <!-- Compact Model Name -->
-            <div class="min-w-0 flex-1">
+          <!-- Quick Reuse Temporary Brush Drafts Strip -->
+          <div
+            v-if="props.brushDrafts && props.brushDrafts.length > 0"
+            class="space-y-1.5 rounded-xl border border-amber-200/90 bg-amber-50/65 p-2 dark:border-amber-400/25 dark:bg-amber-500/[0.08]"
+          >
+            <div class="flex items-center justify-between text-[10px]">
+              <span class="flex items-center gap-1 font-bold text-amber-900 dark:text-amber-200">
+                <Bookmark class="h-3 w-3 text-amber-600 dark:text-amber-300" />
+                <span>画笔标注草稿 ({{ props.brushDrafts.length }})</span>
+              </span>
+              <span class="text-amber-700/80 dark:text-amber-300/75">点击载入垫图</span>
+            </div>
+            <div class="flex gap-1.5 overflow-x-auto pb-0.5">
               <div
-                class="truncate text-[11px] font-semibold leading-tight"
-                :class="
-                  selectedModelId === m.id
-                    ? 'text-indigo-700 dark:text-white'
-                    : 'text-slate-900 group-hover:text-slate-950 dark:text-slate-100 dark:group-hover:text-white'
-                "
+                v-for="d in props.brushDrafts"
+                :key="d.id"
+                class="group relative flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-200 bg-white p-1 pr-2 text-[10px] shadow-2xs dark:border-white/[0.1] dark:bg-[#141926]"
               >
-                {{ m.display_name }}
-              </div>
-              <div class="mt-0.5 flex items-center gap-1">
-                <span
-                  v-if="m.media_type === 'image' && m.capabilities?.resolutions?.length"
-                  class="rounded px-1 py-[1px] font-mono text-[9px] font-semibold leading-none"
-                  :class="
-                    selectedModelId === m.id
-                      ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-400/35 dark:text-white'
-                      : 'bg-slate-100 text-slate-600 dark:bg-white/[0.1] dark:text-slate-300'
-                  "
+                <button
+                  type="button"
+                  @click="addAsI2iReference(d.url, d.compiledPrompt); emit('notify', { type: 'success', message: d.compiledPrompt ? `已将画笔局部编辑草稿「${d.title}」及多部位提示词载入参考垫图` : `已复用画笔草稿「${d.title}」到图生图参考` })"
+                  class="flex items-center gap-1.5 text-left"
                 >
-                  {{ m.capabilities.resolutions[m.capabilities.resolutions.length - 1] }}
-                </span>
-                <span
-                  class="rounded px-1 py-[1px] font-mono text-[9px] font-semibold leading-none"
-                  :class="
-                    (m.pricing?.minCredits ?? 1) === 0
-                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
-                      : selectedModelId === m.id
-                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-400/25 dark:text-amber-200'
-                        : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
-                  "
+                  <img :src="d.url" :alt="d.title" class="h-7 w-7 rounded object-cover" />
+                  <span class="max-w-[74px] truncate font-medium text-slate-800 dark:text-slate-200">{{ d.title }}</span>
+                </button>
+                <button
+                  type="button"
+                  title="继续画笔编辑"
+                  @click="emit('openBrush', { url: d.url, title: d.title })"
+                  class="text-amber-600 hover:text-amber-500 dark:text-amber-300"
                 >
-                  {{ formatModelCardCost(m) }}
-                </span>
+                  <Brush class="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  title="删除临时草稿"
+                  @click="emit('deleteBrushDraft', d.id)"
+                  class="text-slate-400 hover:text-rose-500"
+                >
+                  <Trash2 class="h-3 w-3" />
+                </button>
               </div>
             </div>
-
-            <!-- Compact Active / Warning Dot -->
-            <span
-              v-if="selectedModelId === m.id"
-              class="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-indigo-500 text-white shadow-2xs"
-            >
-              <Check class="h-2.5 w-2.5 stroke-[3]" />
-            </span>
-            <span
-              v-else-if="m.provider_type !== 'mock' && !m.provider_has_key"
-              title="尚未配置 API Key"
-              class="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
-            />
-          </button>
-        </div>
-
-        <!-- Only show warning if selected cloud model is missing its server API key -->
-        <div
-          v-if="currentModel && currentModel.provider_type !== 'mock' && !currentModel.provider_has_key"
-          class="flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-100"
-        >
-          <div class="flex items-center gap-1.5">
-            <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
-            <span>{{ props.isAdmin ? '该中转站尚未配置 API Key' : '当前模型暂未完成服务端配置，请联系管理员' }}</span>
-          </div>
-          <button
-            v-if="props.isAdmin"
-            type="button"
-            @click="emit('openSettings')"
-            class="shrink-0 font-semibold underline hover:text-amber-950 dark:hover:text-white"
-          >
-            去配置
-          </button>
-        </div>
-      </div>
-
-      <!-- Prompt Input -->
-      <div class="space-y-2">
-        <div class="flex items-center justify-between">
-          <label class="text-xs font-medium text-slate-700 dark:text-slate-300">
-            {{ isVideoMode ? '视频镜头与画面描述' : '画面描述提示词 (Prompt)' }}
-          </label>
-          <button
-            type="button"
-            :disabled="optimizing"
-            @click="handleOptimizePrompt"
-            class="flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-medium text-indigo-600 transition hover:bg-indigo-100/80 disabled:opacity-50 dark:border-indigo-400/30 dark:bg-indigo-500/10 dark:text-indigo-300 dark:hover:bg-indigo-500/20"
-          >
-            <Loader2 v-if="optimizing" class="h-3 w-3 animate-spin" />
-            <Sparkles v-else class="h-3 w-3" />
-            <span>AI 润色</span>
-          </button>
-        </div>
-
-        <textarea
-          v-model="prompt"
-          rows="5"
-          @keydown="onKeydown"
-          :placeholder="
-            isVideoMode
-              ? '描述画面主体、动作变化、镜头运动和光影氛围，例如：清晨薄雾森林中，一只机械白鹿缓缓抬头，镜头缓慢推进，电影质感...'
-              : '描述你想生成的画面主体、风格、光影与构图，例如：赛博朋克雨夜东京霓虹小巷，35mm 胶片质感，体积光...'
-          "
-          class="w-full resize-none rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs leading-relaxed text-slate-900 placeholder-slate-400 outline-none transition focus:border-indigo-400 focus:bg-white dark:border-white/[0.09] dark:bg-[#141926] dark:text-slate-100 dark:placeholder-slate-500 dark:focus:border-indigo-500/60 dark:focus:bg-[#171d2d]"
-        />
-
-        <!-- Inspiration chips -->
-        <div v-if="filteredPresets.length" class="flex flex-wrap items-center gap-1.5">
-          <span class="text-[11px] text-slate-500">灵感：</span>
-          <button
-            v-for="p in filteredPresets"
-            :key="p.title"
-            type="button"
-            @click="applyPreset(p)"
-            class="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] text-slate-600 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 dark:border-white/[0.08] dark:bg-white/[0.03] dark:text-slate-300 dark:hover:border-indigo-400/40 dark:hover:bg-indigo-500/15 dark:hover:text-indigo-200"
-          >
-            {{ p.title }}
-          </button>
-        </div>
-      </div>
-
-      <!-- MULTI Reference Image Uploader for Image-to-Image (i2i, up to 8 images) -->
-      <div v-if="isI2iMode" class="space-y-2">
-        <div class="flex items-center justify-between">
-          <label class="flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-            <span>参考垫图 (支持多张)</span>
-            <span
-              class="rounded-full px-2 py-0.5 font-mono text-[10px] font-medium"
-              :class="
-                i2iReferenceImages.length >= maxI2iRefs
-                  ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
-                  : 'bg-slate-100 text-slate-600 dark:bg-white/[0.08] dark:text-slate-300'
-              "
-            >
-              {{ i2iReferenceImages.length }} / {{ maxI2iRefs }}
-            </span>
-          </label>
-          <button
-            v-if="i2iReferenceImages.length > 0"
-            type="button"
-            @click="i2iReferenceImages = []"
-            class="text-[11px] text-rose-500 hover:text-rose-600 dark:text-rose-400 dark:hover:text-rose-300"
-          >
-            清空全部
-          </button>
-        </div>
-
-        <input
-          ref="i2iFileInputRef"
-          type="file"
-          accept="image/*"
-          multiple
-          class="hidden"
-          @change="onI2iFileChange"
-        />
-
-        <!-- Multi-thumbnail grid when images uploaded -->
-        <div
-          v-if="i2iReferenceImages.length > 0"
-          @dragover.prevent="isDraggingI2i = true"
-          @dragleave.prevent="isDraggingI2i = false"
-          @drop.prevent="onI2iDrop"
-          class="grid grid-cols-4 gap-2 rounded-xl border p-2 transition"
-          :class="
-            isDraggingI2i
-              ? 'border-indigo-400 bg-indigo-50/50 dark:bg-indigo-500/10'
-              : 'border-slate-200 bg-slate-50/70 dark:border-white/[0.08] dark:bg-[#141926]/60'
-          "
-        >
-          <div
-            v-for="(url, idx) in i2iReferenceImages"
-            :key="`${url}-${idx}`"
-            class="group relative aspect-square overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-white/[0.1] dark:bg-[#0b0e16]"
-          >
-            <img :src="url" :alt="`参考垫图 #${idx + 1}`" class="h-full w-full object-cover" />
-            <span class="absolute bottom-1 left-1 rounded bg-black/65 px-1 font-mono text-[9px] text-white">
-              #{{ idx + 1 }}
-            </span>
-            <button
-              type="button"
-              title="移除该垫图"
-              @click="removeI2iRef(idx)"
-              class="absolute right-1 top-1 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-black/70 text-white opacity-90 transition hover:bg-rose-500 group-hover:opacity-100"
-            >
-              <X class="h-3 w-3" />
-            </button>
-          </div>
-
-          <button
-            v-if="i2iReferenceImages.length < maxI2iRefs"
-            type="button"
-            :disabled="uploadingI2i"
-            @click="i2iFileInputRef?.click()"
-            class="flex aspect-square flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-slate-300 bg-white text-[10px] text-slate-500 transition hover:border-indigo-400 hover:text-indigo-600 dark:border-white/[0.15] dark:bg-white/[0.03] dark:text-slate-400 dark:hover:border-indigo-400/60 dark:hover:text-indigo-300"
-          >
-            <Loader2 v-if="uploadingI2i" class="h-4 w-4 animate-spin text-indigo-500" />
-            <Plus v-else class="h-4 w-4" />
-            <span>添加</span>
-          </button>
-        </div>
-
-        <!-- Empty dropzone -->
-        <button
-          v-else
-          type="button"
-          @click="i2iFileInputRef?.click()"
-          @dragover.prevent="isDraggingI2i = true"
-          @dragleave.prevent="isDraggingI2i = false"
-          @drop.prevent="onI2iDrop"
-          class="flex w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed py-6 text-xs transition"
-          :class="
-            isDraggingI2i
-              ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-200'
-              : 'border-slate-300 bg-slate-50/70 text-slate-500 hover:border-indigo-400 hover:text-slate-700 dark:border-white/[0.15] dark:bg-[#141926]/60 dark:text-slate-400 dark:hover:border-indigo-400/50 dark:hover:text-slate-200'
-          "
-        >
-          <Loader2 v-if="uploadingI2i" class="h-5 w-5 animate-spin text-indigo-500 dark:text-indigo-400" />
-          <Upload v-else class="h-5 w-5 text-slate-400" />
-          <span>{{ uploadingI2i ? '正在上传参考垫图...' : `点击或拖拽多选上传参考垫图（最多 ${maxI2iRefs} 张）` }}</span>
-          <span class="text-[10px] text-slate-400 dark:text-slate-500">支持 PNG / JPG / WEBP / GIF，单张最大 15MB</span>
-        </button>
-      </div>
-
-      <!-- SINGLE Reference Image Uploader for Image-to-Video (i2v) -->
-      <div v-else-if="isI2vMode || (mode === 't2v' && referenceImageUrl)" class="space-y-2">
-        <div class="flex items-center justify-between">
-          <label class="text-xs font-medium text-slate-700 dark:text-slate-300">
-            首帧参考图 (Image-to-Video)
-          </label>
-          <button
-            v-if="referenceImageUrl"
-            type="button"
-            @click="referenceImageUrl = ''"
-            class="text-[11px] text-rose-500 hover:text-rose-600 dark:text-rose-400 dark:hover:text-rose-300"
-          >
-            移除图片
-          </button>
-        </div>
-
-        <input ref="fileInputRef" type="file" accept="image/*" class="hidden" @change="onFileChange" />
-
-        <div
-          v-if="referenceImageUrl"
-          class="group relative overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-white/[0.1] dark:bg-[#141926]"
-        >
-          <img :src="referenceImageUrl" alt="首帧参考图" class="h-36 w-full object-cover" />
-          <div
-            class="absolute inset-0 flex items-center justify-center gap-2 bg-black/55 opacity-0 transition group-hover:opacity-100"
-          >
-            <button
-              type="button"
-              @click="fileInputRef?.click()"
-              class="rounded-lg bg-white/20 px-3 py-1.5 text-xs font-medium text-white backdrop-blur hover:bg-white/30"
-            >
-              更换图片
-            </button>
-            <button
-              type="button"
-              @click="referenceImageUrl = ''"
-              class="rounded-lg bg-rose-500/85 p-1.5 text-white hover:bg-rose-500"
-            >
-              <X class="h-4 w-4" />
-            </button>
           </div>
         </div>
 
-        <button
-          v-else
-          type="button"
-          @click="fileInputRef?.click()"
-          @dragover.prevent="isDragging = true"
-          @dragleave.prevent="isDragging = false"
-          @drop.prevent="onDrop"
-          class="flex w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed py-6 text-xs transition"
-          :class="
-            isDragging
-              ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-200'
-              : 'border-slate-300 bg-slate-50/70 text-slate-500 hover:border-indigo-400 hover:text-slate-700 dark:border-white/[0.15] dark:bg-[#141926]/60 dark:text-slate-400 dark:hover:border-indigo-400/50 dark:hover:text-slate-200'
-          "
+        <!-- CARD 2: Reference Images Tray (when 图生图 mode is active) -->
+        <div
+          v-if="isI2iMode"
+          class="space-y-2 rounded-2xl border border-indigo-200/80 bg-white p-3.5 shadow-2xs dark:border-indigo-400/25 dark:bg-[#121726]"
         >
-          <Loader2 v-if="uploading" class="h-5 w-5 animate-spin text-indigo-500 dark:text-indigo-400" />
-          <Upload v-else class="h-5 w-5 text-slate-400" />
-          <span>{{ uploading ? '正在上传...' : '点击或拖拽图片作为视频首帧' }}</span>
-          <span class="text-[10px] text-slate-400 dark:text-slate-500">支持 PNG / JPG / WEBP，最大 15MB</span>
-        </button>
-      </div>
-
-      <!-- Aspect Ratio Selector -->
-      <div class="space-y-2">
-        <label class="text-xs font-semibold text-slate-800 dark:text-slate-100">画幅比例</label>
-        <div class="grid grid-cols-3 gap-2">
-          <button
-            v-for="r in aspectRatios"
-            :key="r.value"
-            type="button"
-            @click="aspectRatio = r.value"
-            class="flex items-center justify-center gap-2 rounded-xl border py-2 text-xs font-semibold transition"
-            :class="
-              aspectRatio === r.value
-                ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
-                : 'border-slate-300/80 bg-white text-slate-700 hover:border-indigo-400 hover:text-slate-950 dark:border-slate-700/80 dark:bg-[#161e30] dark:text-slate-200 dark:hover:border-indigo-400/70 dark:hover:text-white'
-            "
-          >
-            <span
-              class="inline-block rounded-[3px] border"
-              :class="[
-                r.boxClass,
-                aspectRatio === r.value
-                  ? 'border-indigo-500 bg-indigo-200/70 dark:border-indigo-200 dark:bg-indigo-400/35'
-                  : 'border-slate-500 dark:border-slate-400'
-              ]"
-            />
-            <span>{{ r.label }}</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Resolution (清晰度) & Output Format (图片格式) for Image Mode -->
-      <div v-if="!isVideoMode" class="space-y-4">
-        <div class="space-y-2">
           <div class="flex items-center justify-between">
-            <label class="text-xs font-semibold text-slate-800 dark:text-slate-100">清晰度 (Resolution)</label>
-            <span class="text-[11px] text-slate-500 dark:text-slate-300">随当前模型自动适配</span>
+            <label class="flex items-center gap-1.5 text-xs font-extrabold text-slate-900 dark:text-slate-100">
+              <ImagePlus class="h-3.5 w-3.5 text-indigo-500" />
+              <span>参考垫图</span>
+              <span
+                class="rounded-full px-2 py-0.5 font-mono text-[10px] font-bold"
+                :class="
+                  i2iReferenceImages.length >= maxI2iRefs
+                    ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                    : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200'
+                "
+              >
+                {{ i2iReferenceImages.length }} / {{ maxI2iRefs }}
+              </span>
+            </label>
+            <button
+              v-if="i2iReferenceImages.length > 0"
+              type="button"
+              @click="i2iReferenceImages = []"
+              class="text-[11px] font-semibold text-rose-500 hover:text-rose-600"
+            >
+              清空全部
+            </button>
           </div>
+
+          <input
+            ref="i2iFileInputRef"
+            type="file"
+            accept="image/*"
+            multiple
+            class="hidden"
+            @change="onI2iFileChange"
+          />
+
           <div
-            class="grid gap-2"
-            :class="availableResolutions.length >= 4 ? 'grid-cols-4' : availableResolutions.length === 3 ? 'grid-cols-3' : availableResolutions.length === 2 ? 'grid-cols-2' : 'grid-cols-1'"
+            v-if="i2iReferenceImages.length > 0"
+            @dragover.prevent="isDraggingI2i = true"
+            @dragleave.prevent="isDraggingI2i = false"
+            @drop.prevent="onI2iDrop"
+            class="grid grid-cols-4 gap-2 rounded-xl border p-2 transition"
+            :class="
+              isDraggingI2i
+                ? 'border-indigo-400 bg-indigo-50/50 dark:bg-indigo-500/10'
+                : 'border-slate-200 bg-slate-50/70 dark:border-white/[0.08] dark:bg-[#0d121f]'
+            "
           >
-            <button
-              v-for="res in availableResolutions"
-              :key="res"
-              type="button"
-              @click="resolution = res"
-              class="rounded-xl border py-2 text-xs font-semibold transition"
-              :class="
-                resolution === res
-                  ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
-                  : 'border-slate-300/80 bg-white text-slate-700 hover:border-indigo-400 hover:text-slate-950 dark:border-slate-700/80 dark:bg-[#161e30] dark:text-slate-200 dark:hover:border-indigo-400/70 dark:hover:text-white'
-              "
+            <div
+              v-for="(url, idx) in i2iReferenceImages"
+              :key="`${url}-${idx}`"
+              class="group relative aspect-square overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-white/[0.1] dark:bg-[#0b0e16]"
             >
-              {{ res }}
+              <img :src="url" :alt="`参考垫图 #${idx + 1}`" class="h-full w-full object-cover" />
+              <span class="absolute bottom-1 left-1 rounded bg-black/65 px-1 font-mono text-[9px] text-white">
+                #{{ idx + 1 }}
+              </span>
+              <button
+                type="button"
+                title="局部框选标注此垫图"
+                @click="emit('openBrush', { url, title: `参考垫图_${idx + 1}` })"
+                class="absolute bottom-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-amber-500/95 text-slate-950 shadow-xs transition hover:bg-amber-400"
+              >
+                <Brush class="h-2.5 w-2.5" />
+              </button>
+              <button
+                type="button"
+                title="移除该垫图"
+                @click="removeI2iRef(idx)"
+                class="absolute right-1 top-1 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-black/70 text-white opacity-90 transition hover:bg-rose-500 group-hover:opacity-100"
+              >
+                <X class="h-3 w-3" />
+              </button>
+            </div>
+
+            <button
+              v-if="i2iReferenceImages.length < maxI2iRefs"
+              type="button"
+              :disabled="uploadingI2i"
+              @click="i2iFileInputRef?.click()"
+              class="flex aspect-square flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-slate-300 bg-white text-[10px] text-slate-500 transition hover:border-indigo-400 hover:text-indigo-600 dark:border-white/[0.15] dark:bg-white/[0.03] dark:text-slate-400"
+            >
+              <Loader2 v-if="uploadingI2i" class="h-4 w-4 animate-spin text-indigo-500" />
+              <Plus v-else class="h-4 w-4" />
+              <span>添加</span>
+            </button>
+          </div>
+
+          <button
+            v-else
+            type="button"
+            @click="i2iFileInputRef?.click()"
+            @dragover.prevent="isDraggingI2i = true"
+            @dragleave.prevent="isDraggingI2i = false"
+            @drop.prevent="onI2iDrop"
+            class="flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed py-5 text-xs transition"
+            :class="
+              isDraggingI2i
+                ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/10 dark:text-indigo-200'
+                : 'border-slate-300 bg-slate-50/70 text-slate-500 hover:border-indigo-400 hover:text-slate-700 dark:border-white/[0.15] dark:bg-[#0d121f] dark:text-slate-400'
+            "
+          >
+            <Loader2 v-if="uploadingI2i" class="h-5 w-5 animate-spin text-indigo-500" />
+            <Upload v-else class="h-5 w-5 text-indigo-500" />
+            <span class="font-semibold">{{ uploadingI2i ? '正在上传参考垫图...' : `点击或拖拽上传参考垫图（最多 ${maxI2iRefs} 张）` }}</span>
+            <span class="text-[10px] text-slate-400">上传后支持点击画笔图标进行多部位局部框选标注</span>
+          </button>
+        </div>
+
+        <!-- CARD 3: Tactile Model Matrix -->
+        <div class="space-y-2 rounded-2xl border border-slate-200/85 bg-white p-3.5 shadow-2xs dark:border-white/[0.08] dark:bg-[#121726]">
+          <div class="flex items-center justify-between">
+            <label class="text-xs font-extrabold text-slate-900 dark:text-slate-100">生成模型</label>
+            <button
+              v-if="props.isAdmin"
+              type="button"
+              @click="emit('openSettings')"
+              class="text-[11px] font-bold text-indigo-600 hover:underline dark:text-indigo-300"
+            >
+              + 管理模型
+            </button>
+          </div>
+
+          <div class="grid max-h-[220px] grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
+            <button
+              v-for="m in availableModels"
+              :key="m.id"
+              type="button"
+              @click="selectedModelId = m.id"
+              class="group relative flex items-center gap-1.5 rounded-xl border px-2 py-1.5 text-left transition-all"
+              :class="
+                selectedModelId === m.id
+                  ? 'border-indigo-500 bg-indigo-50/90 shadow-2xs ring-1 ring-indigo-400/50 dark:border-indigo-400 dark:bg-indigo-500/25 dark:ring-indigo-300/50'
+                  : 'border-slate-200/90 bg-slate-50/60 hover:border-indigo-300 hover:bg-white dark:border-white/[0.08] dark:bg-[#171f32] dark:hover:border-indigo-400/60'
+              "
+              :title="m.display_name"
+            >
+              <span
+                class="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg shadow-2xs"
+                :class="
+                  getModelLogoBrand(m) === 'openai-flare'
+                    ? 'bg-gradient-to-br from-amber-500 to-orange-600 text-white'
+                    : getModelLogoBrand(m) === 'openai-sunburst'
+                      ? 'bg-gradient-to-br from-orange-400 via-rose-500 to-amber-500 text-white'
+                      : getModelLogoBrand(m) === 'openai'
+                        ? 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white'
+                        : getModelLogoBrand(m) === 'seedream'
+                          ? 'bg-gradient-to-br from-sky-500 via-blue-600 to-violet-600 text-white'
+                          : getModelLogoBrand(m) === 'nanobanana-pro'
+                            ? 'bg-gradient-to-br from-yellow-400 via-amber-400 to-orange-500 text-slate-950'
+                            : getModelLogoBrand(m) === 'nanobanana'
+                              ? 'bg-gradient-to-br from-yellow-300 to-amber-400 text-slate-950'
+                              : 'bg-gradient-to-br from-indigo-500 to-violet-600 text-white'
+                "
+              >
+                <svg
+                  v-if="
+                    getModelLogoBrand(m) === 'openai' ||
+                    getModelLogoBrand(m) === 'openai-flare' ||
+                    getModelLogoBrand(m) === 'openai-sunburst'
+                  "
+                  class="h-3.5 w-3.5"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                >
+                  <path
+                    d="M22.28 9.82a5.98 5.98 0 0 0-.52-4.91 6.05 6.05 0 0 0-6.51-2.9A6.07 6.07 0 0 0 4.98 4.18a5.98 5.98 0 0 0-4 2.9 6.05 6.05 0 0 0 .74 7.1 5.98 5.98 0 0 0 .51 4.91 6.05 6.05 0 0 0 6.51 2.9A5.98 5.98 0 0 0 13.26 24a6.06 6.06 0 0 0 5.77-4.21 5.99 5.99 0 0 0 4-2.9 6.06 6.06 0 0 0-.75-7.07ZM13.26 22.43a4.48 4.48 0 0 1-2.88-1.04l.14-.08 4.78-2.76a.8.8 0 0 0 .39-.68v-6.74l2.02 1.17a.07.07 0 0 1 .04.05v5.58a4.5 4.5 0 0 1-4.49 4.5Zm-9.66-4.13a4.47 4.47 0 0 1-.53-3.01l.14.08 4.78 2.76a.77.77 0 0 0 .78 0l5.84-3.37v2.33a.08.08 0 0 1-.03.06l-4.84 2.79a4.5 4.5 0 0 1-6.14-1.64ZM2.34 7.9a4.49 4.49 0 0 1 2.37-1.97V11.6a.77.77 0 0 0 .39.68l5.81 3.35-2.02 1.17a.08.08 0 0 1-.07 0l-4.83-2.79A4.5 4.5 0 0 1 2.34 7.9Zm16.6 3.86-5.83-3.37 2.02-1.16a.08.08 0 0 1 .07 0l4.83 2.79a4.49 4.49 0 0 1-.68 8.1v-5.68a.79.79 0 0 0-.41-.68Zm2.01-3.02-.14-.09-4.77-2.78a.78.78 0 0 0-.79 0L9.41 9.23V6.9a.07.07 0 0 1 .03-.06l4.83-2.79a4.5 4.5 0 0 1 6.68 4.66ZM8.31 12.86 6.29 11.7a.08.08 0 0 1-.04-.06V6.07a4.5 4.5 0 0 1 7.38-3.45l-.14.08-4.78 2.76a.8.8 0 0 0-.39.68Zm1.1-2.37 2.6-1.5 2.6 1.5v3l-2.6 1.5-2.6-1.5Z"
+                  />
+                </svg>
+                <svg v-else-if="getModelLogoBrand(m) === 'seedream'" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M12 2c1.6 4.7 5.3 8.4 10 10-4.7 1.6-8.4 5.3-10 10-1.6-4.7-5.3-8.4-10-10 4.7-1.6 8.4-5.3 10-10Z" />
+                  <circle cx="12" cy="12" r="2.6" fill="#0ea5e9" />
+                </svg>
+                <svg
+                  v-else-if="getModelLogoBrand(m) === 'nanobanana-pro' || getModelLogoBrand(m) === 'nanobanana'"
+                  class="h-4 w-4"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                >
+                  <path
+                    d="M17.2 4.3c.9 3.6-.1 7.9-3.1 10.9-2.8 2.8-6.7 3.9-10.1 3.2-.5-.1-.7.6-.3.9 3.8 2.8 9.4 2.4 13.1-1.3 3.7-3.7 4.2-9.2 1.6-13.2-.3-.5-1.3-.9-1.2-.5Z"
+                    fill="currentColor"
+                  />
+                  <path d="M18.6 3.2l.8 1.5-1.5.7-.6-1.4 1.3-.8Z" fill="currentColor" />
+                  <path d="M7.8 5.2l.9 2.2 2.2.9-2.2.9-.9 2.2-.9-2.2-2.2-.9 2.2-.9.9-2.2Z" fill="currentColor" />
+                </svg>
+                <Sparkles v-else class="h-3.5 w-3.5" />
+              </span>
+
+              <div class="min-w-0 flex-1">
+                <div
+                  class="truncate text-[11px] font-bold leading-tight"
+                  :class="selectedModelId === m.id ? 'text-indigo-700 dark:text-white' : 'text-slate-900 dark:text-slate-100'"
+                >
+                  {{ m.display_name }}
+                </div>
+                <div class="mt-0.5 flex items-center gap-1">
+                  <span
+                    v-if="m.media_type === 'image' && m.capabilities?.resolutions?.length"
+                    class="rounded px-1 py-[1px] font-mono text-[9px] font-semibold leading-none"
+                    :class="
+                      selectedModelId === m.id
+                        ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-400/35 dark:text-white'
+                        : 'bg-slate-200/70 text-slate-600 dark:bg-white/[0.1] dark:text-slate-300'
+                    "
+                  >
+                    {{ m.capabilities.resolutions[m.capabilities.resolutions.length - 1] }}
+                  </span>
+                  <span
+                    class="rounded px-1 py-[1px] font-mono text-[9px] font-semibold leading-none"
+                    :class="
+                      (m.pricing?.minCredits ?? 1) === 0
+                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                        : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+                    "
+                  >
+                    {{ formatModelCardCost(m) }}
+                  </span>
+                </div>
+              </div>
+
+              <span
+                v-if="selectedModelId === m.id"
+                class="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-indigo-500 text-white shadow-2xs"
+              >
+                <Check class="h-2.5 w-2.5 stroke-[3]" />
+              </span>
+              <span
+                v-else-if="m.provider_type !== 'mock' && !m.provider_has_key"
+                title="尚未配置 API Key"
+                class="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
+              />
+            </button>
+          </div>
+
+          <div
+            v-if="currentModel && currentModel.provider_type !== 'mock' && !currentModel.provider_has_key"
+            class="flex items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-100"
+          >
+            <div class="flex items-center gap-1.5">
+              <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+              <span>{{ props.isAdmin ? '该中转站尚未配置 API Key' : '当前模型暂未完成服务端配置，请联系管理员' }}</span>
+            </div>
+            <button
+              v-if="props.isAdmin"
+              type="button"
+              @click="emit('openSettings')"
+              class="shrink-0 font-semibold underline"
+            >
+              去配置
             </button>
           </div>
         </div>
 
-        <div class="space-y-2">
-          <label class="text-xs font-semibold text-slate-800 dark:text-slate-100">输出格式 (Image Format)</label>
-          <div class="flex flex-wrap gap-1.5">
-            <button
-              v-for="fmt in availableFormats"
-              :key="fmt"
-              type="button"
-              @click="outputFormat = fmt"
-              class="rounded-xl border px-3 py-1.5 text-xs font-semibold transition"
-              :class="
-                outputFormat === fmt
-                  ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
-                  : 'border-slate-300/80 bg-white text-slate-700 hover:border-indigo-400 hover:text-slate-950 dark:border-slate-700/80 dark:bg-[#161e30] dark:text-slate-200 dark:hover:border-indigo-400/70 dark:hover:text-white'
-              "
+        <!-- CARD 4: Unified Studio Spec Capsule (Aspect Ratio + Resolution + Count + Advanced) -->
+        <div class="space-y-3.5 rounded-2xl border border-slate-200/85 bg-white p-3.5 shadow-2xs dark:border-white/[0.08] dark:bg-[#121726]">
+          <!-- Aspect Ratio -->
+          <div class="space-y-1.5">
+            <label class="text-xs font-extrabold text-slate-900 dark:text-slate-100">画幅比例</label>
+            <div class="grid grid-cols-3 gap-1.5">
+              <button
+                v-for="r in aspectRatios"
+                :key="r.value"
+                type="button"
+                @click="aspectRatio = r.value"
+                class="flex items-center justify-center gap-1.5 rounded-xl border py-1.5 text-xs font-bold transition"
+                :class="
+                  aspectRatio === r.value
+                    ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
+                    : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:border-indigo-300 hover:bg-white dark:border-white/[0.08] dark:bg-[#171f32] dark:text-slate-200'
+                "
+              >
+                <span
+                  class="inline-block rounded-[3px] border"
+                  :class="[
+                    r.boxClass,
+                    aspectRatio === r.value
+                      ? 'border-indigo-500 bg-indigo-200/70 dark:border-indigo-200 dark:bg-indigo-400/35'
+                      : 'border-slate-500 dark:border-slate-400'
+                  ]"
+                />
+                <span>{{ r.label }}</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Resolution & Batch Count in Compact Side-by-Side / Stacked Layout -->
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-extrabold text-slate-900 dark:text-slate-100">清晰度</label>
+              <span class="text-[10px] text-slate-400">默认优先输出高清 {{ outputFormat.toUpperCase() }}</span>
+            </div>
+            <div
+              class="grid gap-1.5"
+              :class="availableResolutions.length >= 4 ? 'grid-cols-4' : availableResolutions.length === 3 ? 'grid-cols-3' : availableResolutions.length === 2 ? 'grid-cols-2' : 'grid-cols-1'"
             >
-              {{ getFormatLabel(fmt) }}
+              <button
+                v-for="res in availableResolutions"
+                :key="res"
+                type="button"
+                @click="resolution = res"
+                class="rounded-xl border py-1.5 text-xs font-bold transition"
+                :class="
+                  resolution === res
+                    ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
+                    : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:border-indigo-300 hover:bg-white dark:border-white/[0.08] dark:bg-[#171f32] dark:text-slate-200'
+                "
+              >
+                {{ res }}
+              </button>
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <label class="text-xs font-extrabold text-slate-900 dark:text-slate-100">单次生成张数</label>
+            <div class="grid grid-cols-3 gap-1.5">
+              <button
+                v-for="num in batchCounts"
+                :key="num"
+                type="button"
+                @click="count = num"
+                class="rounded-xl border py-1.5 text-xs font-bold transition"
+                :class="
+                  count === num
+                    ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
+                    : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:border-indigo-300 hover:bg-white dark:border-white/[0.08] dark:bg-[#171f32] dark:text-slate-200'
+                "
+              >
+                {{ num }} 张
+              </button>
+            </div>
+          </div>
+
+          <!-- Advanced Collapsible -->
+          <div class="rounded-xl border border-slate-200/80 bg-slate-50/70 dark:border-white/[0.07] dark:bg-[#0d121f]">
+            <button
+              type="button"
+              @click="showAdvanced = !showAdvanced"
+              class="flex w-full items-center justify-between px-3 py-2 text-xs font-semibold text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
+            >
+              <span class="flex items-center gap-1.5">
+                <SlidersHorizontal class="h-3.5 w-3.5 text-slate-400" />
+                <span>高级参数（反向词 / 种子）</span>
+              </span>
+              <ChevronUp v-if="showAdvanced" class="h-3.5 w-3.5 text-slate-400" />
+              <ChevronDown v-else class="h-3.5 w-3.5 text-slate-400" />
             </button>
+
+            <div v-if="showAdvanced" class="space-y-2.5 border-t border-slate-200/80 p-3 dark:border-white/[0.06]">
+              <div class="space-y-1">
+                <label class="text-[11px] text-slate-500 dark:text-slate-400">反向提示词 (Negative Prompt)</label>
+                <textarea
+                  v-model="negativePrompt"
+                  rows="2"
+                  placeholder="不想出现的元素，例如：模糊、畸形、水印..."
+                  class="w-full resize-none rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-indigo-400 dark:border-white/[0.08] dark:bg-[#141926] dark:text-slate-200"
+                />
+              </div>
+              <div class="space-y-1">
+                <label class="text-[11px] text-slate-500 dark:text-slate-400">随机种子 (Seed，留空则随机)</label>
+                <input
+                  v-model="seed"
+                  type="text"
+                  placeholder="例如：42"
+                  class="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-indigo-400 dark:border-white/[0.08] dark:bg-[#141926] dark:text-slate-200"
+                />
+              </div>
+            </div>
           </div>
         </div>
-      </div>
-
-      <!-- Video Duration OR Batch Image Count -->
-      <div v-if="isVideoMode" class="space-y-2">
-        <label class="text-xs font-semibold text-slate-800 dark:text-slate-100">视频时长</label>
-        <div class="grid grid-cols-3 gap-2">
-          <button
-            v-for="sec in durations"
-            :key="sec"
-            type="button"
-            @click="duration = sec"
-            class="rounded-xl border py-2 text-xs font-semibold transition"
-            :class="
-              duration === sec
-                ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
-                : 'border-slate-300/80 bg-white text-slate-700 hover:border-indigo-400 hover:text-slate-950 dark:border-slate-700/80 dark:bg-[#161e30] dark:text-slate-200 dark:hover:border-indigo-400/70 dark:hover:text-white'
-            "
-          >
-            {{ sec }} 秒
-          </button>
-        </div>
-      </div>
-
-      <div v-else class="space-y-2">
-        <label class="text-xs font-semibold text-slate-800 dark:text-slate-100">单次生成数量</label>
-        <div class="grid grid-cols-3 gap-2">
-          <button
-            v-for="num in batchCounts"
-            :key="num"
-            type="button"
-            @click="count = num"
-            class="rounded-xl border py-2 text-xs font-semibold transition"
-            :class="
-              count === num
-                ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-500/30 dark:text-white'
-                : 'border-slate-300/80 bg-white text-slate-700 hover:border-indigo-400 hover:text-slate-950 dark:border-slate-700/80 dark:bg-[#161e30] dark:text-slate-200 dark:hover:border-indigo-400/70 dark:hover:text-white'
-            "
-          >
-            {{ num }} 张
-          </button>
-        </div>
-      </div>
-
-      <!-- Advanced Collapsible -->
-      <div class="rounded-xl border border-slate-200/80 bg-slate-50/60 dark:border-white/[0.07] dark:bg-white/[0.02]">
-        <button
-          type="button"
-          @click="showAdvanced = !showAdvanced"
-          class="flex w-full items-center justify-between px-3 py-2.5 text-xs font-medium text-slate-700 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
-        >
-          <span class="flex items-center gap-1.5">
-            <SlidersHorizontal class="h-3.5 w-3.5 text-slate-400" />
-            <span>高级参数（反向词 / 种子）</span>
-          </span>
-          <ChevronUp v-if="showAdvanced" class="h-4 w-4 text-slate-400" />
-          <ChevronDown v-else class="h-4 w-4 text-slate-400" />
-        </button>
-
-        <div v-if="showAdvanced" class="space-y-3 border-t border-slate-200/80 p-3 dark:border-white/[0.06]">
-          <div class="space-y-1.5">
-            <label class="text-[11px] text-slate-500 dark:text-slate-400">反向提示词 (Negative Prompt)</label>
-            <textarea
-              v-model="negativePrompt"
-              rows="2"
-              placeholder="不想出现的元素，例如：模糊、畸形手指、水印、文字..."
-              class="w-full resize-none rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-indigo-400 dark:border-white/[0.08] dark:bg-[#141926] dark:text-slate-200 dark:placeholder-slate-500 dark:focus:border-indigo-500/50 dark:focus:bg-[#171d2d]"
-            />
-          </div>
-          <div class="space-y-1.5">
-            <label class="text-[11px] text-slate-500 dark:text-slate-400">随机种子 (Seed，留空则随机)</label>
-            <input
-              v-model="seed"
-              type="text"
-              placeholder="例如：42"
-              class="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-indigo-400 dark:border-white/[0.08] dark:bg-[#141926] dark:text-slate-200 dark:placeholder-slate-500 dark:focus:border-indigo-500/50 dark:focus:bg-[#171d2d]"
-            />
-          </div>
-        </div>
-      </div>
       </template>
     </div>
 
-    <!-- Sticky Bottom Generate CTA with Real-time Credit Estimate (hidden when video mode is unavailable) -->
-    <div v-if="!isVideoMode" class="border-t border-slate-200/80 bg-white/95 p-4 backdrop-blur dark:border-white/[0.07] dark:bg-[#0e121b]/95">
-      <div class="mb-2.5 flex items-center justify-between text-[11px]">
-        <div class="flex items-center gap-1.5 font-medium text-slate-600 dark:text-slate-300">
+    <!-- Floating Capsule Launch Footer -->
+    <div v-if="!isVideoMode" class="border-t border-slate-200/80 bg-white/95 p-3.5 backdrop-blur dark:border-white/[0.07] dark:bg-[#0e1320]/95">
+      <div class="mb-2 flex items-center justify-between text-[11px]">
+        <div class="flex items-center gap-1.5 font-semibold text-slate-600 dark:text-slate-300">
           <Coins class="h-3.5 w-3.5 text-amber-500" />
           <template v-if="props.isAdmin">
             <span>
-              参考消耗 <strong class="font-mono text-slate-800 dark:text-white">{{ estimatedUnitCredits * (isVideoMode ? 1 : count) }}</strong> 积分 · 管理员免扣
+              参考 <strong class="font-mono text-slate-800 dark:text-white">{{ estimatedUnitCredits * count }}</strong> 积分 · 管理员免扣
             </span>
           </template>
           <template v-else>
             <span>
-              本次消耗
-              <strong class="font-mono text-amber-700 dark:text-amber-300">{{ estimatedTotalCredits }}</strong>
-              积分
+              消耗 <strong class="font-mono text-amber-700 dark:text-amber-300">{{ estimatedTotalCredits }}</strong> 积分
             </span>
           </template>
         </div>
@@ -1050,20 +931,20 @@ defineExpose({ loadFromParams, addAsI2iReference });
         <button
           type="button"
           @click="emit('openUserCenter')"
-          class="font-mono text-[11px] font-semibold transition hover:underline"
+          class="font-mono text-[11px] font-bold transition hover:underline"
           :class="
             hasEnoughCredits
               ? 'text-slate-600 hover:text-indigo-600 dark:text-slate-300 dark:hover:text-amber-300'
               : 'text-rose-600 dark:text-rose-400'
           "
         >
-          余额 {{ (props.userCredits ?? 0).toLocaleString() }} 积分
+          余额 {{ (props.userCredits ?? 0).toLocaleString() }}
         </button>
       </div>
 
       <div
         v-if="!hasEnoughCredits"
-        class="mb-2.5 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-200"
+        class="mb-2 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-200"
       >
         <span>积分不足（需 {{ estimatedTotalCredits }} 积分）</span>
         <button type="button" @click="emit('openUserCenter')" class="font-semibold underline">
@@ -1075,7 +956,7 @@ defineExpose({ loadFromParams, addAsI2iReference });
         type="button"
         :disabled="props.submitting || !hasEnoughCredits"
         @click="handleSubmit"
-        class="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-500 via-violet-500 to-cyan-500 px-4 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-500/20 transition hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 dark:shadow-indigo-500/25"
+        class="flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 px-5 py-3 text-xs font-extrabold text-white shadow-lg shadow-indigo-500/25 transition hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-55 sm:text-sm"
       >
         <Loader2 v-if="props.submitting" class="h-4 w-4 animate-spin" />
         <Sparkles v-else class="h-4 w-4" />
@@ -1085,18 +966,15 @@ defineExpose({ loadFromParams, addAsI2iReference });
               ? '正在提交任务...'
               : !hasEnoughCredits
                 ? '积分不足，请联系管理员充值'
-                : isVideoMode
-                  ? '立即生成视频'
-                  : `立即生成图片 (${count} 张${!props.isAdmin && estimatedTotalCredits > 0 ? ` · ${estimatedTotalCredits} 积分` : ''})`
+                : `立即生成图片 (${count} 张${!props.isAdmin && estimatedTotalCredits > 0 ? ` · ${estimatedTotalCredits} 积分` : ''})`
           }}
         </span>
       </button>
-      <p class="mt-2 text-center text-[10px] text-slate-500">
-        快捷键
+      <p class="mt-1.5 text-center text-[10px] text-slate-400">
         <kbd class="rounded border border-slate-200 bg-slate-100 px-1 py-0.5 font-mono text-slate-600 dark:border-transparent dark:bg-white/[0.07] dark:text-slate-300">
           Ctrl + Enter
         </kbd>
-        快速发起生成 · 失败自动退还积分
+        极速生图 · 失败自动退还积分
       </p>
     </div>
   </aside>

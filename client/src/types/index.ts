@@ -1,4 +1,4 @@
-export type CreationMode = 't2i' | 'i2i' | 'ecom' | 'material' | 'suite' | 't2v' | 'i2v';
+export type CreationMode = 't2i' | 'i2i' | 'ecom' | 'material' | 'suite' | 'aplus' | 't2v' | 'i2v';
 export type MediaType = 'image' | 'video';
 export type AdapterType = 'mock' | 'scapi' | 'openai-images' | 'openai-chat-image' | 'async-video';
 export type GenerationStatus = 'queued' | 'running' | 'succeeded' | 'failed';
@@ -10,6 +10,8 @@ export interface ModelCapabilities {
   defaultAspectRatio: string;
   resolutions: string[];
   defaultResolution: string;
+  durations?: number[];
+  defaultDuration?: number;
   formats: string[];
   defaultFormat: string;
   formatLabels?: Record<string, string>;
@@ -17,10 +19,12 @@ export interface ModelCapabilities {
   defaultQuality?: string;
   maxReferences: number;
   supportsReference: boolean;
+  supportsFirstLastFrame?: boolean;
 }
 
 export interface ModelPricing {
   unit: string;
+  perSecond?: boolean;
   defaultCredits: number;
   minCredits: number;
   maxCredits: number;
@@ -313,15 +317,68 @@ export interface SuiteTemplateSlot {
 export interface SuiteTemplate {
   id: string;
   user_id?: string | null;
+  template_type?: 'suite' | 'aplus';
   name: string;
   badge: string;
+  category?: string;
+  cover_url?: string;
   description: string;
   slots: SuiteTemplateSlot[];
+  aplus_slots?: SuiteTemplateSlot[];
   is_system: boolean;
+  is_locked?: boolean;
   is_owner: boolean;
   can_edit: boolean;
   can_delete: boolean;
   sort_order: number;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface AssetItem {
+  id: string;
+  user_id: string;
+  name: string;
+  category: string;
+  image_url: string;
+  notes: string;
+  default_template_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type BrushReuseTarget = 'i2i' | 'suite' | 'aplus' | 'ecom' | 'material' | 'asset';
+
+export interface BrushRegionAnnotation {
+  id: string;
+  index: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color: string;
+  colorName: string;
+  prompt: string;
+}
+
+export interface BrushDraftItem {
+  id: string;
+  title: string;
+  url: string;
+  sourceUrl: string;
+  createdAt: string;
+  compiledPrompt?: string;
+  regions?: BrushRegionAnnotation[];
+}
+
+export interface AnnouncementItem {
+  id: string;
+  title: string;
+  tag: string;
+  content: string;
+  is_pinned: boolean;
+  author_id?: string | null;
+  author_name: string;
+  created_at: string;
+  updated_at: string;
 }

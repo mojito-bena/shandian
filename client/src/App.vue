@@ -1,13 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { Film, Loader2, Megaphone, X } from 'lucide-vue-next';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { Loader2, Megaphone, X } from 'lucide-vue-next';
 import TopBar, { type ActivePage, type GalleryFilter } from './components/TopBar.vue';
 import CreationPanel from './components/CreationPanel.vue';
+import VideoCreationPanel from './components/VideoCreationPanel.vue';
 import GalleryGrid, { type ModeFilterKey } from './components/GalleryGrid.vue';
 import ImageStageView from './components/ImageStageView.vue';
+import VideoStageView from './components/VideoStageView.vue';
 import EcomStudioView from './components/EcomStudioView.vue';
 import MaterialReplaceView from './components/MaterialReplaceView.vue';
 import MainImageSuiteView from './components/MainImageSuiteView.vue';
+import AplusSuiteView from './components/AplusSuiteView.vue';
+import AssetLibraryView from './components/AssetLibraryView.vue';
+import AnnouncementsView from './components/AnnouncementsView.vue';
+import ImageBrushModal from './components/ImageBrushModal.vue';
 import AdminDashboardView from './components/AdminDashboardView.vue';
 import UserCenterView from './components/UserCenterView.vue';
 import AuthView from './components/AuthView.vue';
@@ -20,6 +26,8 @@ import type {
   AdapterMeta,
   AuthUser,
   BootstrapState,
+  BrushDraftItem,
+  BrushReuseTarget,
   CreateGenerationPayload,
   EcomStyle,
   GenerationItem,
@@ -59,6 +67,12 @@ const generations = ref<GenerationItem[]>([]);
 const categories = ref<WorkCategory[]>([]);
 const ecomStyles = ref<EcomStyle[]>([]);
 const suiteTemplates = ref<SuiteTemplate[]>([]);
+const brushDrafts = ref<BrushDraftItem[]>([]);
+const brushModal = ref<{ open: boolean; url: string; title: string }>({
+  open: false,
+  url: '',
+  title: ''
+});
 const materialDefaultPrompt = ref('');
 const initialMaterialDefaultPrompt = ref('');
 
@@ -66,6 +80,8 @@ const activePage = ref<ActivePage>('studio');
 const activeFilter = ref<GalleryFilter>('image');
 const allWorksModeFilter = ref<ModeFilterKey>('all');
 const allWorksCategoryFilter = ref<string>('all');
+const videoWorksModeFilter = ref<ModeFilterKey>('all');
+const videoWorksCategoryFilter = ref<string>('all');
 const searchQuery = ref('');
 const loadingGallery = ref(true);
 const submitting = ref(false);
@@ -74,9 +90,36 @@ const showProfile = ref(false);
 const previewItem = ref<GenerationItem | null>(null);
 
 const creationPanelRef = ref<InstanceType<typeof CreationPanel> | null>(null);
+const videoCreationPanelRef = ref<InstanceType<typeof VideoCreationPanel> | null>(null);
 const ecomStudioRef = ref<InstanceType<typeof EcomStudioView> | null>(null);
 const materialReplaceRef = ref<InstanceType<typeof MaterialReplaceView> | null>(null);
 const mainImageSuiteRef = ref<InstanceType<typeof MainImageSuiteView> | null>(null);
+const aplusSuiteRef = ref<InstanceType<typeof AplusSuiteView> | null>(null);
+const announcementsRef = ref<InstanceType<typeof AnnouncementsView> | null>(null);
+
+const BRUSH_DRAFTS_KEY = 'ls_temp_brush_drafts_v1';
+
+function loadBrushDraftsFromSession() {
+  try {
+    const raw = sessionStorage.getItem(BRUSH_DRAFTS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        brushDrafts.value = parsed.slice(0, 16);
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function persistBrushDraftsToSession() {
+  try {
+    sessionStorage.setItem(BRUSH_DRAFTS_KEY, JSON.stringify(brushDrafts.value));
+  } catch {
+    // ignore
+  }
+}
 
 // Toast system
 interface Toast {
@@ -102,6 +145,11 @@ const runningCount = computed(
 // Image tab strictly shows only t2i & i2i images (never ecom or material outputs)
 const studioImageItems = computed(() =>
   generations.value.filter((g) => g.media_type === 'image' && (g.mode === 't2i' || g.mode === 'i2i'))
+);
+
+// Video tab shows t2v & i2v generated videos
+const studioVideoItems = computed(() =>
+  generations.value.filter((g) => g.media_type === 'video')
 );
 
 const hasRealProviderConfigured = computed(() =>
@@ -213,12 +261,24 @@ async function fetchGenerations(silent = false) {
       modes = 't2i,i2i';
     } else if (isStudio && activeFilter.value === 'video') {
       mediaType = 'video';
+      modes = 't2v,i2v';
     } else if (isStudio && activeFilter.value === 'all') {
+      // 图片作品：仅展示所有图片类作品
+      mediaType = 'image';
       if (allWorksModeFilter.value !== 'all') {
         modes = allWorksModeFilter.value;
       }
       if (allWorksCategoryFilter.value !== 'all') {
         categoryId = allWorksCategoryFilter.value;
+      }
+    } else if (isStudio && activeFilter.value === 'video_works') {
+      // 视频作品：专门展示工作台生成的视频
+      mediaType = 'video';
+      if (videoWorksModeFilter.value !== 'all') {
+        modes = videoWorksModeFilter.value;
+      }
+      if (videoWorksCategoryFilter.value !== 'all') {
+        categoryId = videoWorksCategoryFilter.value;
       }
     }
 
@@ -278,17 +338,34 @@ watch([activeFilter, activePage], () => {
     notify({ type: 'error', message: '无权访问管理员后台' });
     return;
   }
-  if (activePage.value !== 'admin' && activePage.value !== 'home' && activePage.value !== 'profile') {
+  if (
+    activePage.value !== 'admin' &&
+    activePage.value !== 'home' &&
+    activePage.value !== 'profile' &&
+    activePage.value !== 'library' &&
+    activePage.value !== 'announcements'
+  ) {
     fetchGenerations(activePage.value !== 'studio');
-    if (activePage.value === 'studio' && activeFilter.value === 'all') {
+    if (activePage.value === 'studio' && (activeFilter.value === 'all' || activeFilter.value === 'video_works')) {
       fetchCategories();
     }
+  } else if (activePage.value === 'library') {
+    fetchSuiteTemplates();
+  } else if (activePage.value === 'announcements') {
+    announcementsRef.value?.fetchAnnouncements();
   }
 });
 
 watch([allWorksModeFilter, allWorksCategoryFilter], () => {
   if (!currentUser.value) return;
   if (activePage.value === 'studio' && activeFilter.value === 'all') {
+    fetchGenerations();
+  }
+});
+
+watch([videoWorksModeFilter, videoWorksCategoryFilter], () => {
+  if (!currentUser.value) return;
+  if (activePage.value === 'studio' && activeFilter.value === 'video_works') {
     fetchGenerations();
   }
 });
@@ -358,6 +435,12 @@ async function handleSessionExpired() {
   generations.value = [];
   categories.value = [];
   suiteTemplates.value = [];
+  brushDrafts.value = [];
+  try {
+    sessionStorage.removeItem(BRUSH_DRAFTS_KEY);
+  } catch {
+    // ignore
+  }
   allWorksModeFilter.value = 'all';
   allWorksCategoryFilter.value = 'all';
   providers.value = [];
@@ -379,6 +462,12 @@ async function handleLogout() {
   generations.value = [];
   categories.value = [];
   suiteTemplates.value = [];
+  brushDrafts.value = [];
+  try {
+    sessionStorage.removeItem(BRUSH_DRAFTS_KEY);
+  } catch {
+    // ignore
+  }
   allWorksModeFilter.value = 'all';
   allWorksCategoryFilter.value = 'all';
   providers.value = [];
@@ -464,11 +553,33 @@ function handleReuse(item: GenerationItem) {
     notify({ type: 'info', message: '已切换至「一套主图」并载入产品原图与该窗口提示词' });
     return;
   }
+  if (item.mode === 'aplus') {
+    activePage.value = 'aplus';
+    aplusSuiteRef.value?.loadFromGeneration(item);
+    notify({ type: 'info', message: '已切换至「一套A+」并载入自有产品图与该模块提示词' });
+    return;
+  }
 
   activePage.value = 'studio';
-  if (activeFilter.value === 'all' || activeFilter.value === 'favorite') {
-    activeFilter.value = item.media_type === 'video' ? 'video' : 'image';
+  if (item.media_type === 'video' || item.mode === 't2v' || item.mode === 'i2v') {
+    activeFilter.value = 'video';
+    nextTick(() => {
+      videoCreationPanelRef.value?.loadFromParams({
+        mode: item.mode === 'i2v' ? 'i2v' : 't2v',
+        prompt: item.prompt,
+        aspect_ratio: item.aspect_ratio,
+        resolution: item.resolution,
+        duration: item.duration,
+        reference_image_url: item.reference_image_url,
+        reference_images: item.reference_images || [],
+        model_id: item.model_id
+      });
+    });
+    notify({ type: 'info', message: '已切换至「视频」工作台并载入该视频参数' });
+    return;
   }
+
+  activeFilter.value = 'image';
   creationPanelRef.value?.loadFromParams({
     mode: item.mode,
     prompt: item.prompt,
@@ -495,28 +606,37 @@ function handleUseAsReference(item: GenerationItem) {
 
 function handleToVideo(item: GenerationItem) {
   activePage.value = 'studio';
-  if (activeFilter.value === 'all' || activeFilter.value === 'favorite') {
-    activeFilter.value = 'video';
-  }
-  creationPanelRef.value?.loadFromParams({
-    mode: 'i2v',
-    prompt: item.prompt,
-    aspect_ratio: item.aspect_ratio,
-    reference_image_url: item.output_url
+  activeFilter.value = 'video';
+  nextTick(() => {
+    videoCreationPanelRef.value?.loadFromParams({
+      mode: 'i2v',
+      prompt: item.prompt,
+      aspect_ratio: item.aspect_ratio,
+      reference_image_url: item.output_url
+    });
   });
-  notify({ type: 'info', message: '已切换到「图生视频」并自动挂载该图作为首帧参考' });
+  notify({ type: 'info', message: '已切换到「视频 · 图生视频」并自动挂载该图作为首帧参考' });
 }
 
 function handleUsePreset(preset: PromptPreset) {
   activePage.value = 'studio';
-  if (activeFilter.value === 'all') {
-    activeFilter.value = preset.media_type === 'video' ? 'video' : 'image';
+  if (preset.media_type === 'video') {
+    activeFilter.value = 'video';
+    nextTick(() => {
+      videoCreationPanelRef.value?.loadFromParams({
+        mode: 't2v',
+        prompt: preset.prompt,
+        aspect_ratio: preset.aspect_ratio
+      });
+    });
+  } else {
+    activeFilter.value = 'image';
+    creationPanelRef.value?.loadFromParams({
+      mode: 't2i',
+      prompt: preset.prompt,
+      aspect_ratio: preset.aspect_ratio
+    });
   }
-  creationPanelRef.value?.loadFromParams({
-    mode: preset.media_type === 'video' ? 't2v' : 't2i',
-    prompt: preset.prompt,
-    aspect_ratio: preset.aspect_ratio
-  });
   notify({ type: 'info', message: `已载入灵感「${preset.title}」，点击左侧生成即可体验` });
 }
 
@@ -660,7 +780,110 @@ async function handleAssignCategory({
   }
 }
 
+function openBrushEditor({ url, title }: { url: string; title?: string }) {
+  if (!url) return;
+  brushModal.value = {
+    open: true,
+    url,
+    title: title || '画笔编辑'
+  };
+}
+
+function handleSaveBrushDraft(draft: BrushDraftItem) {
+  brushDrafts.value = [draft, ...brushDrafts.value.filter((d) => d.id !== draft.id)].slice(0, 16);
+  persistBrushDraftsToSession();
+}
+
+function handleDeleteBrushDraft(draftId: string) {
+  brushDrafts.value = brushDrafts.value.filter((d) => d.id !== draftId);
+  persistBrushDraftsToSession();
+  notify({ type: 'info', message: '已移除临时画笔草稿' });
+}
+
+async function handleReuseBrushDraft({
+  draft,
+  target
+}: {
+  draft: BrushDraftItem;
+  target: BrushReuseTarget;
+}) {
+  if (target === 'i2i') {
+    activePage.value = 'studio';
+    activeFilter.value = 'image';
+    await nextTick();
+    creationPanelRef.value?.addAsI2iReference(draft.url, draft.compiledPrompt);
+    notify({
+      type: 'success',
+      message: draft.compiledPrompt
+        ? `已完成标注并将「${draft.title}」及多部位局部编辑提示词载入参考图垫图`
+        : `已将画笔编辑图「${draft.title}」载入图生图参考垫图`
+    });
+    return;
+  }
+  if (target === 'suite') {
+    activePage.value = 'suite';
+    await nextTick();
+    mainImageSuiteRef.value?.setSourceImage(draft.url);
+    notify({ type: 'success', message: `已将画笔编辑图「${draft.title}」设为一套主图产品照片` });
+    return;
+  }
+  if (target === 'aplus') {
+    activePage.value = 'aplus';
+    await nextTick();
+    aplusSuiteRef.value?.setSourceImage(draft.url);
+    notify({ type: 'success', message: `已将画笔编辑图「${draft.title}」设为一套A+产品照片` });
+    return;
+  }
+  if (target === 'ecom') {
+    activePage.value = 'ecom';
+    await nextTick();
+    ecomStudioRef.value?.setMainImage(draft.url);
+    notify({ type: 'success', message: `已将画笔编辑图「${draft.title}」设为电商生图产品主图` });
+    return;
+  }
+  if (target === 'material') {
+    activePage.value = 'material';
+    await nextTick();
+    materialReplaceRef.value?.addProductImage(draft.url);
+    notify({ type: 'success', message: `已将画笔编辑图「${draft.title}」加入材质替换产品原图` });
+    return;
+  }
+}
+
+async function handleApplyLibraryToSuite(payload: {
+  imageUrl?: string;
+  template?: SuiteTemplate | null;
+  autoGenerate?: boolean;
+}) {
+  activePage.value = 'suite';
+  await nextTick();
+  await mainImageSuiteRef.value?.applyExternalAsset(payload);
+  if (!payload.autoGenerate) {
+    notify({
+      type: 'success',
+      message: `已跳转至「一套主图」并应用${payload.template ? `模板「${payload.template.name}」` : '所选模板'}`
+    });
+  }
+}
+
+async function handleApplyLibraryToAplus(payload: {
+  imageUrl?: string;
+  template?: SuiteTemplate | null;
+  autoGenerate?: boolean;
+}) {
+  activePage.value = 'aplus';
+  await nextTick();
+  await aplusSuiteRef.value?.applyExternalAsset(payload);
+  if (!payload.autoGenerate) {
+    notify({
+      type: 'success',
+      message: `已跳转至「一套A+ (21:9)」并应用${payload.template ? `模板「${payload.template.name}」` : '所选模板'}`
+    });
+  }
+}
+
 onMounted(() => {
+  loadBrushDraftsFromSession();
   loadBootstrap();
 });
 
@@ -715,29 +938,25 @@ onUnmounted(() => {
     @go-admin="activePage = 'admin'"
   />
 
-  <!-- Authenticated Application Shell -->
-  <div
+  <!-- Authenticated Application Shell: Left Studio Dock + Floating Stage Window -->
+  <TopBar
     v-else
-    class="flex min-h-screen flex-col bg-white text-slate-900 transition-colors duration-200 dark:bg-[#090b10] dark:text-slate-100 lg:h-screen lg:overflow-hidden"
+    :site-name="bootstrapState.site_name"
+    :current-user="currentUser"
+    v-model:active-page="activePage"
+    v-model:active-filter="activeFilter"
+    v-model:search-query="searchQuery"
+    :running-count="runningCount"
+    :total-count="generations.length"
+    :has-real-provider-configured="hasRealProviderConfigured"
+    @open-settings="isAdmin && (showSettings = true)"
+    @open-profile="showProfile = true"
+    @logout="handleLogout"
   >
-    <TopBar
-      :site-name="bootstrapState.site_name"
-      :current-user="currentUser"
-      v-model:active-page="activePage"
-      v-model:active-filter="activeFilter"
-      v-model:search-query="searchQuery"
-      :running-count="runningCount"
-      :total-count="generations.length"
-      :has-real-provider-configured="hasRealProviderConfigured"
-      @open-settings="isAdmin && (showSettings = true)"
-      @open-profile="showProfile = true"
-      @logout="handleLogout"
-    />
-
     <!-- Optional Admin Site Announcement Banner -->
     <div
       v-if="bootstrapState.site_announcement && !announcementDismissed && activePage !== 'admin'"
-      class="flex items-center justify-between gap-3 border-b border-indigo-200/80 bg-indigo-50/80 px-4 py-1.5 text-xs text-indigo-800 dark:border-indigo-400/20 dark:bg-indigo-500/10 dark:text-indigo-200 lg:px-6"
+      class="flex shrink-0 items-center justify-between gap-3 border-b border-indigo-200/80 bg-indigo-50/80 px-4 py-1.5 text-xs text-indigo-800 dark:border-indigo-400/20 dark:bg-indigo-500/10 dark:text-indigo-200 lg:px-5"
     >
       <div class="flex items-center gap-2 min-w-0">
         <Megaphone class="h-3.5 w-3.5 shrink-0" />
@@ -752,8 +971,8 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <!-- View 1: Standard Studio (left CreationPanel shown ONLY in 'image' tab; hidden in 'all', 'video', 'favorite') -->
-    <main v-show="activePage === 'studio'" class="flex flex-1 flex-col lg:flex-row lg:overflow-hidden">
+    <!-- View 1: Standard Studio -->
+    <main v-show="activePage === 'studio'" class="flex min-h-0 flex-1 flex-col lg:flex-row lg:overflow-hidden">
       <CreationPanel
         v-show="activeFilter === 'image'"
         ref="creationPanelRef"
@@ -762,9 +981,12 @@ onUnmounted(() => {
         :submitting="submitting"
         :is-admin="isAdmin"
         :user-credits="currentUser.credits"
+        :brush-drafts="brushDrafts"
         @submit="handleCreateGeneration"
         @open-settings="isAdmin && (showSettings = true)"
         @open-user-center="activePage = 'profile'"
+        @open-brush="openBrushEditor"
+        @delete-brush-draft="handleDeleteBrushDraft"
         @notify="notify"
       />
 
@@ -776,6 +998,7 @@ onUnmounted(() => {
         @preview="previewItem = $event"
         @reuse="handleReuse"
         @use-as-reference="handleUseAsReference"
+        @open-brush="openBrushEditor"
         @favorite="handleFavorite"
         @retry="handleRetry"
         @regenerate="handleRegenerate"
@@ -785,34 +1008,71 @@ onUnmounted(() => {
         @notify="notify"
       />
 
-      <!-- Video Tab: Coming Soon Placeholder -->
-      <section
-        v-else-if="activeFilter === 'video'"
-        class="flex flex-1 flex-col items-center justify-center bg-slate-50/70 p-8 text-center dark:bg-[#090b10]"
-      >
-        <div
-          class="flex max-w-md flex-col items-center rounded-3xl border border-dashed border-slate-300/90 bg-white/90 px-10 py-14 shadow-xs dark:border-white/[0.12] dark:bg-[#111520]"
-        >
-          <div
-            class="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-50 to-indigo-50 ring-1 ring-amber-200/80 dark:from-indigo-500/15 dark:to-amber-500/15 dark:ring-white/15"
-          >
-            <Film class="h-8 w-8 text-amber-600 dark:text-amber-300" />
-          </div>
-          <h2 class="text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-            此功能尚未开放
-          </h2>
-          <p class="mt-2.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-            视频创作功能正在加速研发与对接中，敬请期待。您可以先体验「图片」「电商生图」与「材质替换」功能。
-          </p>
-        </div>
-      </section>
+      <!-- Dedicated Video Studio (文生视频 / 图生视频 + SCAPI 7 Video Models) -->
+      <VideoCreationPanel
+        v-show="activeFilter === 'video'"
+        ref="videoCreationPanelRef"
+        :models="models"
+        :presets="presets"
+        :submitting="submitting"
+        :is-admin="isAdmin"
+        :user-credits="currentUser.credits"
+        :brush-drafts="brushDrafts"
+        @submit="handleCreateGeneration"
+        @open-settings="isAdmin && (showSettings = true)"
+        @open-user-center="activePage = 'profile'"
+        @notify="notify"
+      />
 
+      <VideoStageView
+        v-if="activeFilter === 'video'"
+        :items="studioVideoItems"
+        :presets="presets"
+        :loading="loadingGallery"
+        @preview="previewItem = $event"
+        @reuse="handleReuse"
+        @favorite="handleFavorite"
+        @retry="handleRetry"
+        @regenerate="handleRegenerate"
+        @delete="handleDelete"
+        @use-preset="handleUsePreset"
+        @view-all-videos="activeFilter = 'video_works'"
+        @notify="notify"
+      />
+
+      <!-- 视频作品 Gallery -->
       <GalleryGrid
-        v-else
+        v-else-if="activeFilter === 'video_works'"
         :items="generations"
         :presets="presets"
         :loading="loadingGallery"
-        :full-width="activeFilter === 'all' || activeFilter === 'favorite' || activeFilter === 'video'"
+        :full-width="true"
+        :show-category-bar="true"
+        :is-video-works-view="true"
+        :categories="categories"
+        v-model:selected-mode-filter="videoWorksModeFilter"
+        v-model:selected-category-id="videoWorksCategoryFilter"
+        @preview="previewItem = $event"
+        @reuse="handleReuse"
+        @to-video="handleToVideo"
+        @favorite="handleFavorite"
+        @retry="handleRetry"
+        @delete="handleDelete"
+        @open-brush="openBrushEditor"
+        @use-preset="handleUsePreset"
+        @create-category="handleCreateCategory"
+        @update-category="handleUpdateCategory"
+        @delete-category="handleDeleteCategory"
+        @assign-category="handleAssignCategory"
+      />
+
+      <!-- 图片作品 & 收藏 Gallery -->
+      <GalleryGrid
+        v-else-if="activeFilter !== 'image'"
+        :items="generations"
+        :presets="presets"
+        :loading="loadingGallery"
+        :full-width="activeFilter === 'all' || activeFilter === 'favorite'"
         :show-category-bar="activeFilter === 'all'"
         :is-favorites-view="activeFilter === 'favorite'"
         :categories="categories"
@@ -824,6 +1084,7 @@ onUnmounted(() => {
         @favorite="handleFavorite"
         @retry="handleRetry"
         @delete="handleDelete"
+        @open-brush="openBrushEditor"
         @use-preset="handleUsePreset"
         @create-category="handleCreateCategory"
         @update-category="handleUpdateCategory"
@@ -875,11 +1136,53 @@ onUnmounted(() => {
       :templates="suiteTemplates"
       :is-admin="isAdmin"
       :user-credits="currentUser.credits"
+      :brush-drafts="brushDrafts"
       @create-job="handleEcomCreateJob"
       @open-settings="isAdmin && (showSettings = true)"
       @preview="previewItem = $event"
+      @open-brush="openBrushEditor"
       @retry="handleRetry"
       @refresh-templates="fetchSuiteTemplates"
+      @go-library="activePage = 'library'"
+      @notify="notify"
+    />
+
+    <!-- View 3c: Dedicated 21:9 A+ Suite Studio (Up to 8 Modules) -->
+    <AplusSuiteView
+      v-show="activePage === 'aplus'"
+      ref="aplusSuiteRef"
+      :models="models"
+      :generations="generations"
+      :templates="suiteTemplates"
+      :is-admin="isAdmin"
+      :user-credits="currentUser.credits"
+      :brush-drafts="brushDrafts"
+      @create-job="handleEcomCreateJob"
+      @open-settings="isAdmin && (showSettings = true)"
+      @preview="previewItem = $event"
+      @open-brush="openBrushEditor"
+      @retry="handleRetry"
+      @refresh-templates="fetchSuiteTemplates"
+      @go-library="activePage = 'library'"
+      @notify="notify"
+    />
+
+    <!-- View 3d: Template Library (Apply to Main Image Suite or A+ Suite) -->
+    <AssetLibraryView
+      v-show="activePage === 'library'"
+      :templates="suiteTemplates"
+      :brush-drafts="brushDrafts"
+      @apply-to-suite="handleApplyLibraryToSuite"
+      @apply-to-aplus="handleApplyLibraryToAplus"
+      @refresh-templates="fetchSuiteTemplates"
+      @notify="notify"
+    />
+
+    <!-- View 3e: Website Announcements -->
+    <AnnouncementsView
+      v-show="activePage === 'announcements'"
+      ref="announcementsRef"
+      :is-admin="isAdmin"
       @notify="notify"
     />
 
@@ -915,7 +1218,20 @@ onUnmounted(() => {
       @to-video="handleToVideo"
       @favorite="handleFavorite"
       @delete="handleDelete"
+      @open-brush="openBrushEditor"
       @assign-category="handleAssignCategory"
+    />
+
+    <ImageBrushModal
+      :open="brushModal.open"
+      :image-url="brushModal.url"
+      :image-title="brushModal.title"
+      :drafts="brushDrafts"
+      @close="brushModal.open = false"
+      @save-draft="handleSaveBrushDraft"
+      @reuse-draft="handleReuseBrushDraft"
+      @delete-draft="handleDeleteBrushDraft"
+      @notify="notify"
     />
 
     <ProfileModal
@@ -937,7 +1253,7 @@ onUnmounted(() => {
       @refresh="fetchConfig"
       @notify="notify"
     />
-  </div>
+  </TopBar>
 
   <!-- Global Toast Container (works on AuthView & App) -->
   <div class="pointer-events-none fixed bottom-5 right-5 z-[60] flex flex-col gap-2">

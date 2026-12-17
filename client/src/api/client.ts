@@ -2,7 +2,9 @@ import type {
   AdapterMeta,
   AdminOverviewStats,
   AdminUserRow,
+  AnnouncementItem,
   AppSettings,
+  AssetItem,
   AuditLogItem,
   AuthUser,
   BootstrapState,
@@ -331,6 +333,20 @@ export const api = {
       body: form
     });
   },
+  uploadProductDocument: async (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request<{
+      filename: string;
+      size: number;
+      char_count: number;
+      truncated: boolean;
+      text: string;
+    }>('/api/uploads/document', {
+      method: 'POST',
+      body: form
+    });
+  },
   uploadReferenceImagesBatch: async (files: File[]) => {
     try {
       const form = new FormData();
@@ -372,13 +388,18 @@ export const api = {
   deleteStyle: (id: string) =>
     request<{ ok: boolean }>(`/api/styles/${id}`, { method: 'DELETE' }),
 
-  // Main Image Suite 8-slot templates CRUD
-  getSuiteTemplates: () => request<{ templates: SuiteTemplate[] }>('/api/suite-templates'),
+  // Main Image Suite & A+ templates CRUD (strictly separated by template_type: 'suite' | 'aplus')
+  getSuiteTemplates: (type?: 'suite' | 'aplus') =>
+    request<{ templates: SuiteTemplate[] }>(`/api/suite-templates${type ? `?type=${type}` : ''}`),
   createSuiteTemplate: (payload: {
+    template_type?: 'suite' | 'aplus';
     name: string;
     badge?: string;
+    category?: string;
+    cover_url?: string;
     description?: string;
-    slots: SuiteTemplateSlot[];
+    slots?: SuiteTemplateSlot[];
+    aplus_slots?: SuiteTemplateSlot[];
   }) =>
     request<{ template: SuiteTemplate }>('/api/suite-templates', {
       method: 'POST',
@@ -387,10 +408,14 @@ export const api = {
   updateSuiteTemplate: (
     id: string,
     payload: {
+      template_type?: 'suite' | 'aplus';
       name?: string;
       badge?: string;
+      category?: string;
+      cover_url?: string;
       description?: string;
       slots?: SuiteTemplateSlot[];
+      aplus_slots?: SuiteTemplateSlot[];
     }
   ) =>
     request<{ template: SuiteTemplate }>(`/api/suite-templates/${id}`, {
@@ -399,6 +424,64 @@ export const api = {
     }),
   deleteSuiteTemplate: (id: string) =>
     request<{ ok: boolean }>(`/api/suite-templates/${id}`, { method: 'DELETE' }),
+
+  // Material / Asset Library CRUD
+  getAssets: () => request<{ assets: AssetItem[] }>('/api/assets'),
+  createAsset: (payload: {
+    name: string;
+    category?: string;
+    image_url: string;
+    notes?: string;
+    default_template_id?: string;
+  }) =>
+    request<{ asset: AssetItem }>('/api/assets', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  updateAsset: (
+    id: string,
+    payload: {
+      name?: string;
+      category?: string;
+      image_url?: string;
+      notes?: string;
+      default_template_id?: string;
+    }
+  ) =>
+    request<{ asset: AssetItem }>(`/api/assets/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+  deleteAsset: (id: string) =>
+    request<{ ok: boolean }>(`/api/assets/${id}`, { method: 'DELETE' }),
+
+  // Site Announcements CRUD (read: all users, write: admin only)
+  getAnnouncements: () => request<{ announcements: AnnouncementItem[] }>('/api/announcements'),
+  createAnnouncement: (payload: {
+    title: string;
+    tag?: string;
+    content: string;
+    is_pinned?: boolean;
+  }) =>
+    request<{ announcement: AnnouncementItem }>('/api/announcements', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  updateAnnouncement: (
+    id: string,
+    payload: {
+      title?: string;
+      tag?: string;
+      content?: string;
+      is_pinned?: boolean;
+    }
+  ) =>
+    request<{ announcement: AnnouncementItem }>(`/api/announcements/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+  deleteAnnouncement: (id: string) =>
+    request<{ ok: boolean }>(`/api/announcements/${id}`, { method: 'DELETE' }),
 
   // Prompts
   getPresets: () => request<{ presets: PromptPreset[] }>('/api/prompts/presets'),

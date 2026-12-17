@@ -1032,6 +1032,67 @@ export const SCAPI_MODEL_SPECS = [
     parseStatusResponse: parseScapiStatusResponse
   },
   {
+    id: 'model-scapi-happywan',
+    modelKey: 'video_happywan',
+    displayName: 'HappyWan',
+    mediaType: 'video',
+    docId: 108,
+    endpoint: '/api/async/video_happywan',
+    statusEndpoint: SCAPI_DETAIL_ENDPOINT,
+    sortOrder: 36,
+    description:
+      'SCAPI · 通义 HappyWan：支持 4~45 秒超长单镜视频、480P/720P/1080P 多分辨率及最多 50 张参考图',
+    // Official /doc/108 Billing: 480p=0.3元/秒(30积分), 720p=0.5元/秒(50积分), 1080p=0.7元/秒(70积分)
+    pricing: {
+      unit: '秒',
+      perSecond: true,
+      defaultCredits: 50,
+      byResolution: { '480P': 30, '720P': 50, '1080P': 70 },
+      note: '按秒计费：480P 30积分/秒 · 720P 50积分/秒 · 1080P 70积分/秒'
+    },
+    referenceField: 'images',
+    referenceFormat: 'array',
+    capabilities: {
+      aspectRatios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+      defaultAspectRatio: '16:9',
+      resolutions: ['480P', '720P', '1080P'],
+      defaultResolution: '720P',
+      durations: [5, 8, 10, 15, 30, 45],
+      defaultDuration: 5,
+      formats: ['mp4'],
+      defaultFormat: 'mp4',
+      formatLabels: { mp4: 'MP4' },
+      maxReferences: 50,
+      supportsReference: true
+    },
+    buildPayload({ prompt, negativePrompt, aspectRatio, resolution, duration, referenceUrls, extraParams = {} }) {
+      const cap = this.capabilities;
+      const upperRes = normalizeResolutionUpper(resolution, cap.resolutions, cap.defaultResolution);
+      const safeDur = Math.max(4, Math.min(45, Math.round(Number(duration) || cap.defaultDuration)));
+      const payload = {
+        prompt: normalizePrompt(prompt, negativePrompt),
+        resolution: upperRes.toLowerCase(),
+        aspect_ratio: normalizeAspectRatio(aspectRatio, cap.aspectRatios, cap.defaultAspectRatio),
+        duration: safeDur
+      };
+      if (referenceUrls.length > 0) {
+        payload.images = referenceUrls.slice(0, cap.maxReferences);
+      }
+      if (Array.isArray(extraParams.audios) && extraParams.audios.length > 0) {
+        payload.audios = extraParams.audios.slice(0, 10);
+      }
+      if (Array.isArray(extraParams.videos) && extraParams.videos.length > 0) {
+        payload.videos = extraParams.videos.slice(0, 10);
+      }
+      if (Array.isArray(extraParams.video_durations) && extraParams.video_durations.length > 0) {
+        payload.video_durations = extraParams.video_durations;
+      }
+      return payload;
+    },
+    parseSubmitResponse: parseScapiSubmitResponse,
+    parseStatusResponse: parseScapiStatusResponse
+  },
+  {
     id: 'model-scapi-grok-imagine',
     modelKey: 'video_grok_imagine',
     displayName: 'grok_imagine',
@@ -1039,7 +1100,7 @@ export const SCAPI_MODEL_SPECS = [
     docId: 62,
     endpoint: '/api/async/video_grok_imagine',
     statusEndpoint: SCAPI_DETAIL_ENDPOINT,
-    sortOrder: 36,
+    sortOrder: 37,
     description:
       'SCAPI · xAI grok_imagine：高性价比创意视频模型（10 积分/秒），支持 6~10 秒动态视频与多图参考',
     // Official /doc/62 Billing: 0.10 元/秒 -> 10 积分/秒

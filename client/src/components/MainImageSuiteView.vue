@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
 import {
   AlertCircle,
   AlertTriangle,
   Bookmark,
+  Brush,
   Check,
   CheckCircle2,
   Coins,
@@ -11,8 +12,10 @@ import {
   Edit3,
   Eye,
   FilePlus2,
+  FileText,
   History,
   Image as ImageIcon,
+  ImageOff,
   Layers,
   LayoutGrid,
   Loader2,
@@ -29,6 +32,7 @@ import {
 import { api } from '../api/client';
 import { getModelUnitCredits } from '../utils/avatar';
 import type {
+  BrushDraftItem,
   CreateGenerationPayload,
   GenerationItem,
   StudioModel,
@@ -108,14 +112,17 @@ const props = defineProps<{
   templates: SuiteTemplate[];
   isAdmin?: boolean;
   userCredits?: number;
+  brushDrafts?: BrushDraftItem[];
 }>();
 
 const emit = defineEmits<{
   (e: 'createJob', payload: CreateGenerationPayload, onCreated?: (item: GenerationItem) => void): void;
   (e: 'openSettings'): void;
   (e: 'preview', item: GenerationItem): void;
+  (e: 'openBrush', payload: { url: string; title?: string }): void;
   (e: 'retry', item: GenerationItem): void;
   (e: 'refreshTemplates'): void;
+  (e: 'goLibrary'): void;
   (e: 'notify', payload: { type: 'success' | 'error' | 'info'; message: string }): void;
 }>();
 
@@ -144,6 +151,13 @@ const sourceImageUrl = ref<string>('');
 const uploadingSource = ref<boolean>(false);
 const isDraggingSource = ref<boolean>(false);
 const sourceFileInputRef = ref<HTMLInputElement | null>(null);
+
+// Product Persona / Profile Document state (1 Product Image + 1 Product Persona -> 1-Click Generate)
+const productDocName = ref<string>('');
+const productProfileText = ref<string>('');
+const uploadingDoc = ref<boolean>(false);
+const isDraggingDoc = ref<boolean>(false);
+const docFileInputRef = ref<HTMLInputElement | null>(null);
 
 const selectedModelId = ref<string>('');
 const globalAspectRatio = ref<string>('1:1');
@@ -206,8 +220,12 @@ const globalFormats = computed(() => {
   return list.length > 0 ? list : ['png'];
 });
 
+const suiteOnlyTemplates = computed(() =>
+  props.templates.filter((t) => t.template_type !== 'aplus')
+);
+
 const activeTemplate = computed(
-  () => props.templates.find((t) => t.id === activeTemplateId.value) || null
+  () => suiteOnlyTemplates.value.find((t) => t.id === activeTemplateId.value) || null
 );
 
 function getSlotModel(slot: SuiteSlotState): StudioModel | undefined {
@@ -310,10 +328,10 @@ watch(globalAspectRatio, (nextRatio) => {
   }
 });
 
-// Auto-select first template id on first load without overwriting if user already edited
+// Auto-select first Main Image template id on first load without overwriting if user already edited
 const hasInitializedTemplate = ref(false);
 watch(
-  () => props.templates,
+  suiteOnlyTemplates,
   (list) => {
     if (!hasInitializedTemplate.value && list.length > 0) {
       hasInitializedTemplate.value = true;
@@ -335,7 +353,11 @@ const totalBatchCredits = computed(() =>
 const readySlotsCount = computed(() => slots.value.filter((s) => s.prompt.trim().length > 0).length);
 
 const canGenerateAll = computed(
-  () => Boolean(sourceImageUrl.value) && readySlotsCount.value > 0 && Boolean(selectedModelId.value)
+  () =>
+    Boolean(sourceImageUrl.value) &&
+    Boolean(productProfileText.value.trim()) &&
+    readySlotsCount.value > 0 &&
+    Boolean(selectedModelId.value)
 );
 
 const succeededCount = computed(
@@ -418,14 +440,97 @@ function onSourceDrop(e: DragEvent) {
   if (file) uploadSourceImage(file);
 }
 
+const PERSONA_TEMPLATE_TEXT = `【产品名称】：
+【品牌名称】：
+【产品基本信息（材质 / 尺寸规格 / 颜色 / 重量 / 包装清单）】：
+【核心卖点 1】：
+【核心卖点 2】：
+【核心卖点 3】：
+【核心卖点 4】：
+【目标适用人群与痛点】：
+【核心使用场景】：
+【画面色调与电商文案要求】：`;
+
+function downloadPersonaDocTemplate() {
+  const blob = new Blob([`\uFEFF${PERSONA_TEMPLATE_TEXT}\n`], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = '闪电空间_产品画像填写模板.txt';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  emit('notify', { type: 'info', message: '已下载《产品画像填写模板.txt》，填写产品卖点与基本信息后上传即可' });
+}
+
+function insertPersonaStructure() {
+  if (productProfileText.value.trim() && !confirm('当前已有产品画像内容，是否替换为标准填写结构模板？')) {
+    return;
+  }
+  productDocName.value = '手动填写产品画像';
+  productProfileText.value = PERSONA_TEMPLATE_TEXT;
+}
+
+// Product Persona Document Upload (.docx / .txt / .md / .csv / .json / .pdf)
+async function uploadProductDoc(file: File) {
+  uploadingDoc.value = true;
+  try {
+    const res = await api.uploadProductDocument(file);
+    productDocName.value = res.filename;
+    productProfileText.value = res.text;
+    emit('notify', {
+      type: 'success',
+      message: `已解析产品画像文档「${res.filename}」（共 ${res.char_count} 字），产品卖点与基本信息已就绪！`
+    });
+  } catch (err: any) {
+    emit('notify', { type: 'error', message: err.message || '产品画像文档解析失败' });
+  } finally {
+    uploadingDoc.value = false;
+  }
+}
+
+function onDocFileChange(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (file) uploadProductDoc(file);
+  input.value = '';
+}
+
+function onDocDrop(e: DragEvent) {
+  isDraggingDoc.value = false;
+  const file = e.dataTransfer?.files?.[0];
+  if (file) uploadProductDoc(file);
+}
+
+function buildFusedPrompt(slotPrompt: string, slotName: string): string {
+  const cleanSlot = slotPrompt.trim();
+  const cleanProfile = productProfileText.value.trim();
+  if (!cleanProfile) return cleanSlot;
+  const excerpt = cleanProfile.slice(0, 2400);
+  return [
+    `【主图/附图分镜任务：${slotName}】`,
+    `1. 产品主体锁定：必须严格以客户上传的参考产品图片为唯一产品主体，100%还原产品真实外观、结构轮廓、配色、材质细节与比例，严禁篡改产品造型。`,
+    `2. 模板视觉与排版要求：${cleanSlot}`,
+    `3. 客户产品画像（请准确提取以下产品基本信息、规格参数与核心卖点，自然融入本张主附图的场景道具、卖点图标或高转化电商文案排版中）：`,
+    excerpt
+  ]
+    .join('\n')
+    .slice(0, 5800);
+}
+
 // Template Functions
 function applyTemplateSilently(tpl: SuiteTemplate) {
   activeTemplateId.value = tpl.id;
+  globalAspectRatio.value = '1:1';
   for (let i = 0; i < SUITE_SLOT_COUNT; i++) {
     const tplSlot = tpl.slots?.[i];
-    if (tplSlot && slots.value[i]) {
-      slots.value[i].name = tplSlot.name || `主附图 #${i + 1}`;
-      slots.value[i].prompt = tplSlot.prompt || '';
+    if (slots.value[i]) {
+      if (tplSlot) {
+        slots.value[i].name = tplSlot.name || `主附图 #${i + 1}`;
+        slots.value[i].prompt = tplSlot.prompt || '';
+      }
+      if (!slots.value[i].isCustomRatio) {
+        slots.value[i].aspectRatio = '1:1';
+      }
     }
   }
 }
@@ -464,6 +569,10 @@ function openEditTemplateModal(tpl: SuiteTemplate) {
 
 async function handleSaveCurrentToActiveTemplate() {
   const current = activeTemplate.value;
+  if (current?.is_locked) {
+    emit('notify', { type: 'info', message: '该模板为官方锁定模板，不可修改；如需自定义请点击「创建模板」新建个人模板' });
+    return;
+  }
   if (!current || !current.can_edit) {
     // System preset for regular user -> open Create New Template modal prefilled with current 8 prompts
     openCreateTemplateModal();
@@ -501,23 +610,25 @@ async function handleModalSaveTemplate() {
     if (editingTemplateId.value) {
       const res = await api.updateSuiteTemplate(editingTemplateId.value, {
         name: cleanName,
+        template_type: 'suite',
         badge: templateForm.badge.trim(),
         description: templateForm.description.trim(),
         slots: templateForm.slots
       });
       activeTemplateId.value = res.template.id;
       emit('refreshTemplates');
-      emit('notify', { type: 'success', message: `模板「${res.template.name}」已更新` });
+      emit('notify', { type: 'success', message: `主图模板「${res.template.name}」已更新` });
     } else {
       const res = await api.createSuiteTemplate({
         name: cleanName,
-        badge: templateForm.badge.trim(),
+        template_type: 'suite',
+        badge: templateForm.badge.trim() || '我的主图模板',
         description: templateForm.description.trim(),
         slots: templateForm.slots
       });
       activeTemplateId.value = res.template.id;
       emit('refreshTemplates');
-      emit('notify', { type: 'success', message: `新模板「${res.template.name}」已创建并保存` });
+      emit('notify', { type: 'success', message: `新主图模板「${res.template.name}」已创建并同步至模板库` });
     }
     templateModalOpen.value = false;
   } catch (err: any) {
@@ -532,7 +643,7 @@ async function handleDeleteTemplate(tpl: SuiteTemplate) {
   try {
     await api.deleteSuiteTemplate(tpl.id);
     if (activeTemplateId.value === tpl.id) {
-      activeTemplateId.value = props.templates.find((t) => t.id !== tpl.id)?.id || '';
+      activeTemplateId.value = suiteOnlyTemplates.value.find((t) => t.id !== tpl.id)?.id || '';
     }
     emit('refreshTemplates');
     emit('notify', { type: 'success', message: `已删除模板「${tpl.name}」` });
@@ -595,10 +706,21 @@ function selectSlotHistoryIndex(slot: SuiteSlotState, idx: number) {
   slot.activeHistoryIndex = idx;
 }
 
+const reloadTokens = reactive<Record<string, number>>({});
+const imgLoadFailed = reactive<Record<string, boolean>>({});
+
 function mediaSrc(item?: GenerationItem) {
   if (!item?.output_url) return '';
   const sep = item.output_url.includes('?') ? '&' : '?';
-  return `${item.output_url}${sep}v=${encodeURIComponent(item.updated_at || item.id)}`;
+  const r = reloadTokens[item.id] ? `&reload=${reloadTokens[item.id]}` : '';
+  return `${item.output_url}${sep}v=${encodeURIComponent(item.updated_at || item.id)}${r}`;
+}
+
+function reloadSlotImage(item?: GenerationItem) {
+  if (!item) return;
+  imgLoadFailed[item.id] = false;
+  reloadTokens[item.id] = Date.now();
+  emit('notify', { type: 'info', message: '正在重新读取图片...' });
 }
 
 function downloadItem(item: GenerationItem) {
@@ -614,6 +736,10 @@ function downloadItem(item: GenerationItem) {
 function generateSingleSlot(slot: SuiteSlotState) {
   if (!sourceImageUrl.value) {
     emit('notify', { type: 'error', message: '请先在左侧上传 1 张产品照片' });
+    return;
+  }
+  if (!productProfileText.value.trim()) {
+    emit('notify', { type: 'error', message: '请先在左侧上传 1 份产品画像文档（或填写产品画像内容）' });
     return;
   }
   const slotModelId = slot.modelId || selectedModelId.value;
@@ -635,7 +761,7 @@ function generateSingleSlot(slot: SuiteSlotState) {
     {
       mode: 'suite',
       model_id: slotModelId,
-      prompt: cleanPrompt,
+      prompt: buildFusedPrompt(cleanPrompt, slot.name),
       aspect_ratio: slot.aspectRatio || globalAspectRatio.value,
       resolution: slot.resolution || globalResolution.value,
       output_format: slot.outputFormat || globalOutputFormat.value,
@@ -663,6 +789,10 @@ function generateAllSlots() {
     emit('notify', { type: 'error', message: '请先上传 1 张产品照片' });
     return;
   }
+  if (!productProfileText.value.trim()) {
+    emit('notify', { type: 'error', message: '请先上传 1 份产品画像文档（或填写产品画像内容）' });
+    return;
+  }
   const runnable = slots.value.filter((s) => s.prompt.trim().length > 0);
   if (runnable.length === 0) {
     emit('notify', { type: 'error', message: '请至少为一个窗口填写提示词或应用套图模板' });
@@ -680,7 +810,7 @@ function generateAllSlots() {
       {
         mode: 'suite',
         model_id: slotModelId,
-        prompt: slot.prompt.trim(),
+        prompt: buildFusedPrompt(slot.prompt, slot.name),
         aspect_ratio: slot.aspectRatio || globalAspectRatio.value,
         resolution: slot.resolution || globalResolution.value,
         output_format: slot.outputFormat || globalOutputFormat.value,
@@ -726,14 +856,44 @@ function loadFromGeneration(item: GenerationItem) {
   }
 }
 
-defineExpose({ loadFromGeneration });
+function setSourceImage(url: string) {
+  if (!url) return;
+  sourceImageUrl.value = url;
+}
+
+async function applyExternalAsset(options: {
+  imageUrl?: string;
+  template?: SuiteTemplate | null;
+  autoGenerate?: boolean;
+}) {
+  if (options.imageUrl) {
+    sourceImageUrl.value = options.imageUrl;
+  }
+  if (options.template) {
+    hasInitializedTemplate.value = true;
+    applyTemplateSilently(options.template);
+  }
+  await nextTick();
+  if (options.autoGenerate) {
+    if (sourceImageUrl.value && productProfileText.value.trim()) {
+      generateAllSlots();
+    } else {
+      emit('notify', {
+        type: 'info',
+        message: '主图模板已写入 8 个窗口，请上传产品图片与产品画像文档后点击「一键生成」'
+      });
+    }
+  }
+}
+
+defineExpose({ loadFromGeneration, setSourceImage, applyExternalAsset });
 </script>
 
 <template>
-  <div class="flex flex-1 flex-col overflow-hidden bg-white transition-colors duration-200 dark:bg-[#090b10]">
+  <div class="studio-dot-canvas flex flex-1 flex-col overflow-hidden bg-slate-100/45 transition-colors duration-200 dark:bg-[#080b12]">
     <!-- Top Suite Header & Global Controls -->
     <div
-      class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 bg-slate-50/70 px-4 py-3 dark:border-white/[0.07] dark:bg-[#0e121b] lg:px-6"
+      class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 bg-white/88 px-4 py-2.5 backdrop-blur-xl dark:border-white/[0.07] dark:bg-[#0d111c]/90 lg:px-5"
     >
       <div class="flex flex-wrap items-center gap-3">
         <!-- Title + Slogan -->
@@ -749,7 +909,7 @@ defineExpose({ loadFromGeneration });
               </span>
             </div>
             <p class="text-[11px] text-slate-500 dark:text-slate-400">
-              上传 1 张产品照片 → 8 个可命名独立生图窗口（独立模型/分辨率/比例/提示词）→ 支持模板保存与一键出图
+              1 张产品图片 + 1 份产品画像文档 → 自动融合卖点与场景，一键生成 8 张高转化主附图
             </p>
           </div>
         </div>
@@ -783,7 +943,7 @@ defineExpose({ loadFromGeneration });
             </button>
           </div>
 
-          <div class="hidden items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1 dark:border-white/[0.09] dark:bg-[#141926] 2xl:flex">
+          <div class="hidden items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1 dark:border-white/[0.09] dark:bg-[#141926] sm:flex">
             <span class="text-[11px] text-slate-500 dark:text-slate-400">默认比例:</span>
             <button
               v-for="r in aspectRatios"
@@ -834,7 +994,7 @@ defineExpose({ loadFromGeneration });
           type="button"
           :disabled="!canGenerateAll || submittingAll"
           @click="generateAllSlots"
-          class="flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-500 via-violet-500 to-cyan-500 px-4 py-2 text-xs font-semibold text-white shadow-md shadow-indigo-500/20 transition hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
+          class="flex items-center gap-2 rounded-full bg-gradient-to-r from-indigo-600 via-violet-600 to-cyan-500 px-5 py-2 text-xs font-extrabold text-white shadow-md shadow-indigo-500/20 transition hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
         >
           <Loader2 v-if="submittingAll" class="h-3.5 w-3.5 animate-spin" />
           <Layers v-else class="h-3.5 w-3.5" />
@@ -868,8 +1028,49 @@ defineExpose({ loadFromGeneration });
     <!-- Main Content Body -->
     <div class="flex-1 overflow-y-auto p-4 lg:p-6">
       <div class="mx-auto grid max-w-[1720px] grid-cols-1 gap-6 lg:grid-cols-12">
-        <!-- LEFT SIDEBAR (3 cols): 1 Photo Upload + 8-Slot Prompt Template Manager -->
+        <!-- LEFT SIDEBAR (3 cols): Applied Template + 1 Photo Upload + Product Persona Document + Main Image Templates -->
         <div class="space-y-4 lg:col-span-3">
+          <!-- Applied Main Image Template Banner -->
+          <div class="rounded-2xl border border-amber-200/90 bg-gradient-to-br from-amber-50/90 via-white to-orange-50/60 p-3.5 shadow-xs dark:border-amber-400/25 dark:from-amber-500/[0.12] dark:via-[#111520] dark:to-[#111520]">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] font-bold text-amber-900 dark:text-amber-200">
+                当前主图模板（默认 1:1）
+              </span>
+              <button
+                type="button"
+                @click="emit('goLibrary')"
+                class="rounded-lg bg-amber-500/20 px-2 py-0.5 text-[11px] font-bold text-amber-900 transition hover:bg-amber-500 hover:text-slate-950 dark:text-amber-200 dark:hover:bg-amber-500 dark:hover:text-slate-950"
+              >
+                去模板库换模板 →
+              </button>
+            </div>
+            <div class="mt-1 truncate text-xs font-extrabold text-slate-900 dark:text-white">
+              {{ activeTemplate ? activeTemplate.name : '默认 8 窗口标准主附图模板' }}
+            </div>
+            <div class="mt-2 flex flex-wrap items-center gap-1.5 text-[10px]">
+              <span
+                class="rounded-md px-1.5 py-0.5 font-semibold"
+                :class="
+                  sourceImageUrl
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200'
+                    : 'bg-slate-100 text-slate-500 dark:bg-white/[0.06] dark:text-slate-400'
+                "
+              >
+                {{ sourceImageUrl ? '✓ 产品图已就绪' : '① 待上传产品图' }}
+              </span>
+              <span
+                class="rounded-md px-1.5 py-0.5 font-semibold"
+                :class="
+                  productProfileText.trim()
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200'
+                    : 'bg-slate-100 text-slate-500 dark:bg-white/[0.06] dark:text-slate-400'
+                "
+              >
+                {{ productProfileText.trim() ? '✓ 产品画像已就绪' : '② 待上传产品画像' }}
+              </span>
+            </div>
+          </div>
+
           <!-- Step 1: Upload Single Product Photo -->
           <div class="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs dark:border-white/[0.08] dark:bg-[#111520] dark:shadow-none">
             <div class="mb-3 flex items-center justify-between">
@@ -911,6 +1112,14 @@ defineExpose({ loadFromGeneration });
               <div class="absolute inset-0 flex items-center justify-center gap-2 bg-black/55 opacity-0 transition group-hover:opacity-100">
                 <button
                   type="button"
+                  @click="emit('openBrush', { url: sourceImageUrl, title: '主图产品原图' })"
+                  class="flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                >
+                  <Brush class="h-3.5 w-3.5" />
+                  <span>画笔</span>
+                </button>
+                <button
+                  type="button"
                   @click="sourceFileInputRef?.click()"
                   class="rounded-lg bg-white/20 px-3 py-1.5 text-xs font-medium text-white backdrop-blur hover:bg-white/30"
                 >
@@ -949,14 +1158,136 @@ defineExpose({ loadFromGeneration });
                 一张图片生成所有主附图：上传后即可一键生成或单独定制 8 张电商套图
               </p>
             </button>
+
+            <!-- Quick pick from Temporary Brush Drafts -->
+            <div
+              v-if="props.brushDrafts && props.brushDrafts.length > 0"
+              class="mt-3 space-y-1.5 border-t border-slate-100 pt-2.5 dark:border-white/[0.07]"
+            >
+              <div class="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                从临时画笔草稿直接复用：
+              </div>
+              <div class="flex gap-1.5 overflow-x-auto pb-0.5">
+                <button
+                  v-for="d in props.brushDrafts"
+                  :key="d.id"
+                  type="button"
+                  @click="sourceImageUrl = d.url; emit('notify', { type: 'success', message: `已选用画笔草稿「${d.title}」作为产品图` })"
+                  class="flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50/70 p-1 pr-2 text-[10px] font-medium text-slate-800 hover:border-amber-400 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-slate-200"
+                >
+                  <img :src="d.url" :alt="d.title" class="h-6 w-6 rounded object-cover" />
+                  <span class="max-w-[75px] truncate">{{ d.title }}</span>
+                </button>
+              </div>
+            </div>
           </div>
 
-          <!-- Step 2: 8-Slot Prompt Templates Panel -->
+          <!-- Step 2: Upload Product Persona Document (1 Product Profile) -->
+          <div class="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs dark:border-white/[0.08] dark:bg-[#111520] dark:shadow-none">
+            <div class="mb-2 flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <span class="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-500 text-[11px] font-bold text-white">
+                  2
+                </span>
+                <h3 class="text-xs font-semibold text-slate-900 dark:text-white">上传产品文档（产品画像）</h3>
+                <span class="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-500/20 dark:text-amber-200">
+                  必填
+                </span>
+              </div>
+              <button
+                v-if="productProfileText || productDocName"
+                type="button"
+                @click="productDocName = ''; productProfileText = ''"
+                class="text-[11px] text-rose-500 hover:text-rose-600 dark:text-rose-400"
+              >
+                清空
+              </button>
+            </div>
+
+            <div class="mb-2.5 flex flex-wrap items-center justify-between gap-1.5 rounded-xl bg-slate-50 px-2.5 py-1.5 text-[10px] dark:bg-[#161c2c]">
+              <span class="text-slate-500 dark:text-slate-300">需填写产品卖点与基本信息：</span>
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  @click="downloadPersonaDocTemplate"
+                  class="flex items-center gap-1 font-semibold text-indigo-600 hover:underline dark:text-indigo-300"
+                >
+                  <Download class="h-3 w-3" />
+                  <span>下载画像模板</span>
+                </button>
+                <span class="text-slate-300 dark:text-slate-600">|</span>
+                <button
+                  type="button"
+                  @click="insertPersonaStructure"
+                  class="font-semibold text-amber-700 hover:underline dark:text-amber-300"
+                >
+                  填入结构
+                </button>
+              </div>
+            </div>
+
+            <input
+              ref="docFileInputRef"
+              type="file"
+              accept=".docx,.txt,.md,.markdown,.csv,.tsv,.json,.html,.htm,.pdf"
+              class="hidden"
+              @change="onDocFileChange"
+            />
+
+            <button
+              type="button"
+              :disabled="uploadingDoc"
+              @click="docFileInputRef?.click()"
+              @dragover.prevent="isDraggingDoc = true"
+              @dragleave.prevent="isDraggingDoc = false"
+              @drop.prevent="onDocDrop"
+              class="flex w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed px-3 py-3.5 text-center transition"
+              :class="
+                isDraggingDoc
+                  ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-200'
+                  : productDocName
+                    ? 'border-emerald-300 bg-emerald-50/50 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/10 dark:text-emerald-200'
+                    : 'border-slate-300/90 bg-slate-50/70 text-slate-600 hover:border-indigo-400 hover:bg-indigo-50/40 dark:border-white/[0.14] dark:bg-white/[0.02] dark:text-slate-300'
+              "
+            >
+              <Loader2 v-if="uploadingDoc" class="h-4.5 w-4.5 shrink-0 animate-spin text-indigo-500" />
+              <FileText v-else class="h-4.5 w-4.5 shrink-0 text-indigo-500 dark:text-indigo-300" />
+              <div class="min-w-0 text-left">
+                <div class="truncate text-xs font-semibold">
+                  {{
+                    uploadingDoc
+                      ? '正在解析产品画像文档...'
+                      : productDocName
+                        ? `已载入：${productDocName}`
+                        : '点击或拖拽上传产品文档（含产品画像）'
+                  }}
+                </div>
+                <div class="text-[10px] text-slate-500 dark:text-slate-400">
+                  支持 Word (.docx) / TXT / MD / CSV / PDF，自动提取产品卖点与基本信息
+                </div>
+              </div>
+            </button>
+
+            <div class="mt-2.5 space-y-1">
+              <div class="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
+                <span>产品画像预览与补充（一键生成时自动写入全部主附图）</span>
+                <span class="font-mono">{{ productProfileText.length }} 字</span>
+              </div>
+              <textarea
+                v-model="productProfileText"
+                rows="5"
+                placeholder="上传产品画像文档后自动填充，也可直接填写：产品名称、材质/尺寸/规格等基本信息、核心卖点、适用人群与使用场景..."
+                class="w-full resize-none rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 text-[11px] leading-relaxed text-slate-800 placeholder-slate-400 outline-none transition focus:border-indigo-400 focus:bg-white dark:border-white/[0.09] dark:bg-[#141926] dark:text-slate-100 dark:focus:bg-[#161e31]"
+              />
+            </div>
+          </div>
+
+          <!-- Step 3: 8-Slot Main Image Prompt Templates Panel -->
           <div class="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs dark:border-white/[0.08] dark:bg-[#111520] dark:shadow-none">
             <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-1.5">
                 <Bookmark class="h-4 w-4 text-amber-500" />
-                <h4 class="text-xs font-bold text-slate-900 dark:text-white">套图提示词模板</h4>
+                <h4 class="text-xs font-bold text-slate-900 dark:text-white">主图模板（1:1 · 8窗口）</h4>
               </div>
               <div class="flex items-center gap-1.5">
                 <button
@@ -964,7 +1295,7 @@ defineExpose({ loadFromGeneration });
                   :disabled="savingCurrentTemplate"
                   @click="handleSaveCurrentToActiveTemplate"
                   title="将当前右侧 8 个窗口的提示词保存到当前模板（系统预设将另存为新模板）"
-                  class="flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700 transition hover:bg-emerald-100/80 disabled:opacity-50 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+                  class="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 transition hover:border-indigo-400 hover:text-indigo-700 disabled:opacity-50 dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-slate-200"
                 >
                   <Loader2 v-if="savingCurrentTemplate" class="h-3 w-3 animate-spin" />
                   <Save v-else class="h-3 w-3" />
@@ -983,7 +1314,7 @@ defineExpose({ loadFromGeneration });
 
             <div class="space-y-2 max-h-[430px] overflow-y-auto pr-0.5">
               <div
-                v-for="tpl in props.templates"
+                v-for="tpl in suiteOnlyTemplates"
                 :key="tpl.id"
                 class="group rounded-xl border p-2.5 transition"
                 :class="
@@ -1026,24 +1357,32 @@ defineExpose({ loadFromGeneration });
                   </div>
 
                   <div class="flex shrink-0 items-center gap-0.5">
-                    <button
-                      v-if="tpl.can_edit"
-                      type="button"
-                      title="编辑模板名称与 8 组提示词"
-                      @click="openEditTemplateModal(tpl)"
-                      class="rounded-lg p-1 text-slate-400 transition hover:bg-white hover:text-indigo-600 dark:hover:bg-white/[0.08] dark:hover:text-indigo-300"
+                    <span
+                      v-if="tpl.is_locked"
+                      class="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-white/[0.07] dark:text-slate-400"
                     >
-                      <Edit3 class="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      v-if="tpl.can_delete"
-                      type="button"
-                      title="删除模板"
-                      @click="handleDeleteTemplate(tpl)"
-                      class="rounded-lg p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
-                    >
-                      <Trash2 class="h-3.5 w-3.5" />
-                    </button>
+                      官方锁定
+                    </span>
+                    <template v-else>
+                      <button
+                        v-if="tpl.can_edit"
+                        type="button"
+                        title="编辑模板名称与 8 组提示词"
+                        @click="openEditTemplateModal(tpl)"
+                        class="rounded-lg p-1 text-slate-400 transition hover:bg-white hover:text-indigo-600 dark:hover:bg-white/[0.08] dark:hover:text-indigo-300"
+                      >
+                        <Edit3 class="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        v-if="tpl.can_delete"
+                        type="button"
+                        title="删除模板"
+                        @click="handleDeleteTemplate(tpl)"
+                        class="rounded-lg p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                      >
+                        <Trash2 class="h-3.5 w-3.5" />
+                      </button>
+                    </template>
                   </div>
                 </div>
 
@@ -1068,10 +1407,10 @@ defineExpose({ loadFromGeneration });
               </div>
 
               <div
-                v-if="props.templates.length === 0"
+                v-if="suiteOnlyTemplates.length === 0"
                 class="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-400 dark:border-white/[0.1]"
               >
-                暂无保存的模板，点击上方「创建模板」保存当前 8 组提示词
+                暂无保存的主图模板，点击上方「创建模板」保存当前 8 组提示词
               </div>
             </div>
 
@@ -1267,7 +1606,7 @@ defineExpose({ loadFromGeneration });
 
                       <button
                         type="button"
-                        :disabled="!sourceImageUrl || slot.submitting || !slot.prompt.trim()"
+                        :disabled="!sourceImageUrl || !productProfileText.trim() || slot.submitting || !slot.prompt.trim()"
                         @click="generateSingleSlot(slot)"
                         class="flex items-center gap-1.5 rounded-xl bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-400 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45"
                       >
@@ -1387,12 +1726,32 @@ defineExpose({ loadFromGeneration });
                     class="group relative h-full w-full cursor-pointer overflow-hidden rounded-xl border border-slate-200 bg-slate-100 dark:border-white/[0.1] dark:bg-[#0b0e16]"
                     @click="emit('preview', getSlotJob(slot)!)"
                   >
+                    <div
+                      v-if="imgLoadFailed[getSlotJob(slot)!.id]"
+                      @click.stop
+                      class="flex h-full w-full flex-col items-center justify-center gap-2 p-3 text-center"
+                    >
+                      <ImageOff class="h-5 w-5 text-amber-500" />
+                      <span class="text-[11px] font-semibold text-slate-700 dark:text-slate-200">图片读取失败</span>
+                      <button
+                        type="button"
+                        @click.stop="reloadSlotImage(getSlotJob(slot))"
+                        class="flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-indigo-500"
+                      >
+                        <RefreshCw class="h-3 w-3" />
+                        <span>刷新重读</span>
+                      </button>
+                    </div>
                     <img
+                      v-else
+                      :key="`${getSlotJob(slot)!.id}-${reloadTokens[getSlotJob(slot)!.id] || 0}`"
                       :src="mediaSrc(getSlotJob(slot))"
                       :alt="slot.name"
+                      @load="imgLoadFailed[getSlotJob(slot)!.id] = false"
+                      @error="imgLoadFailed[getSlotJob(slot)!.id] = true"
                       class="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
                     />
-                    <div class="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1.5 bg-gradient-to-t from-black/75 via-black/35 to-transparent p-2 opacity-0 transition group-hover:opacity-100">
+                    <div class="absolute inset-x-0 bottom-0 flex flex-wrap items-center justify-center gap-1 bg-gradient-to-t from-black/80 via-black/40 to-transparent p-2 opacity-0 transition group-hover:opacity-100">
                       <button
                         type="button"
                         @click.stop="emit('preview', getSlotJob(slot)!)"
@@ -1400,6 +1759,22 @@ defineExpose({ loadFromGeneration });
                       >
                         <Eye class="h-3 w-3" />
                         <span>预览</span>
+                      </button>
+                      <button
+                        type="button"
+                        @click.stop="emit('openBrush', { url: getSlotJob(slot)!.output_url, title: slot.name })"
+                        class="flex items-center gap-1 rounded-lg bg-amber-500/90 px-2 py-1 text-[10px] font-semibold text-slate-950 backdrop-blur hover:bg-amber-400"
+                      >
+                        <Brush class="h-3 w-3" />
+                        <span>画笔</span>
+                      </button>
+                      <button
+                        type="button"
+                        @click.stop="reloadSlotImage(getSlotJob(slot))"
+                        class="flex items-center gap-1 rounded-lg bg-white/20 px-2 py-1 text-[10px] font-medium text-white backdrop-blur hover:bg-white/30"
+                      >
+                        <RefreshCw class="h-3 w-3" />
+                        <span>刷新</span>
                       </button>
                       <button
                         type="button"

@@ -235,51 +235,53 @@ async function handleResetConfirm() {
 </script>
 
 <template>
-  <!-- Calm, unified minimalist login layout matching reference screenshot & all 3 themes -->
+  <!-- Floating Glass Portal Auth Layout with Dot-Grid Backdrop & Pikachu Day-Night Window -->
   <div
-    class="flex min-h-screen w-full flex-col transition-colors duration-200"
+    class="studio-os-backdrop relative flex min-h-screen w-full flex-col overflow-x-hidden transition-colors duration-200"
     :class="
       isDark
-        ? 'bg-[#121418] text-slate-100'
+        ? 'bg-[#070a12] text-slate-100'
         : isDaylight
-          ? 'bg-[#f8fafc] text-slate-900'
-          : 'bg-[#fffdf7] text-slate-900'
+          ? 'bg-[#eef6f3] text-slate-900'
+          : 'bg-[#f5f3ec] text-slate-900'
     "
   >
-    <!-- Minimal Top Header Bar -->
-    <div class="mx-auto w-full max-w-6xl px-6 pt-6 lg:px-10">
+    <div class="studio-dot-canvas pointer-events-none fixed inset-0 z-0 opacity-70" />
+
+    <!-- Floating Capsule Top Header Bar -->
+    <div class="relative z-10 mx-auto w-full max-w-6xl px-4 pt-4 sm:px-6 lg:px-8">
       <div
-        class="flex items-center justify-between border-b pb-5"
+        class="flex h-14 items-center justify-between rounded-full border px-4 shadow-sm backdrop-blur-xl sm:px-5"
         :class="
           isDark
-            ? 'border-white/[0.1]'
+            ? 'border-white/[0.1] bg-[#0e1320]/85'
             : isDaylight
-              ? 'border-emerald-200/75'
-              : 'border-amber-200/80'
+              ? 'border-emerald-200/80 bg-white/90'
+              : 'border-amber-200/85 bg-white/90'
         "
       >
-        <div class="flex items-center gap-3">
+        <div class="flex items-center gap-2.5">
           <div
-            class="flex h-9 w-9 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 shadow-xs ring-1"
+            class="flex h-8.5 w-8.5 items-center justify-center overflow-hidden rounded-full bg-white p-0.5 shadow-2xs ring-1"
             :class="isDark ? 'ring-white/20' : isDaylight ? 'ring-emerald-200' : 'ring-amber-300'"
           >
             <img src="/logo.png" alt="Logo" class="h-full w-full object-contain" />
           </div>
-          <span class="text-base font-bold tracking-tight" :class="isDark ? 'text-white' : 'text-slate-900'">
+          <span class="text-sm font-extrabold tracking-tight sm:text-base" :class="isDark ? 'text-white' : 'text-slate-900'">
             {{ props.bootstrap.site_name || '闪电空间' }}
           </span>
         </div>
 
-        <div class="flex items-center gap-3">
+        <div class="flex items-center gap-2.5">
           <!-- Compact Theme Switcher -->
           <div
-            class="hidden items-center gap-0.5 rounded-lg border p-0.5 sm:flex"
+            class="hidden items-center gap-0.5 rounded-full border p-1 sm:flex"
             :class="
               isDark
                 ? 'border-white/[0.1] bg-white/[0.04]'
                 : isDaylight
-                  ? 'border-emerald-200 bg-white'
-                  : 'border-amber-200 bg-white'
+                  ? 'border-emerald-200 bg-emerald-50/70'
+                  : 'border-amber-200 bg-amber-50/70'
             "
           >
             <button
@@ -287,11 +289,11 @@ async function handleResetConfirm() {
               :key="t.id"
               type="button"
               @click="setTheme(t.id)"
-              class="flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition"
+              class="flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold transition"
               :class="
                 theme === t.id
                   ? isDark
-                    ? 'bg-white/15 text-white'
+                    ? 'bg-indigo-500 text-white'
                     : isDaylight
                       ? 'bg-emerald-600 text-white'
                       : 'bg-amber-500 text-slate-950'
@@ -300,7 +302,7 @@ async function handleResetConfirm() {
                     : 'text-slate-600 hover:text-slate-900'
               "
             >
-              <component :is="t.icon" class="h-3.5 w-3.5" />
+              <component :is="t.icon" class="h-3 w-3" />
               <span>{{ t.label }}</span>
             </button>
           </div>
@@ -309,23 +311,32 @@ async function handleResetConfirm() {
             v-if="props.showBackHome"
             type="button"
             @click="emit('backHome')"
-            class="flex items-center gap-1.5 text-xs font-medium transition sm:text-sm"
+            class="flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-bold transition"
             :class="
               isDark
-                ? 'text-slate-300 hover:text-white'
-                : 'text-slate-600 hover:text-slate-950'
+                ? 'border-white/[0.12] bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] hover:text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:text-slate-950'
             "
           >
-            <ArrowLeft class="h-4 w-4" />
+            <ArrowLeft class="h-3.5 w-3.5" />
             <span>返回首页</span>
           </button>
         </div>
       </div>
     </div>
 
-    <!-- Centered Enlarged Two-Column Content Stage -->
-    <main class="mx-auto flex w-full max-w-6xl flex-1 items-center px-6 py-10 lg:px-10">
-      <div class="grid w-full grid-cols-1 items-center gap-12 lg:grid-cols-12 lg:gap-16">
+    <!-- Centered Unified Dual-Pane Floating Portal Card -->
+    <main class="relative z-10 mx-auto flex w-full max-w-6xl flex-1 items-center px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <div
+        class="grid w-full grid-cols-1 items-center gap-8 rounded-[34px] border p-4 shadow-2xl backdrop-blur-2xl sm:p-6 lg:grid-cols-12 lg:gap-10 lg:p-6"
+        :class="
+          isDark
+            ? 'border-white/[0.1] bg-[#0d121f]/88 shadow-black/60'
+            : isDaylight
+              ? 'border-emerald-200/80 bg-white/92 shadow-emerald-950/8'
+              : 'border-amber-200/85 bg-white/94 shadow-amber-950/8'
+        "
+      >
         <!-- LEFT COLUMN: Enlarged Animated Day -> Sunset -> Night -> Dawn -> Day Pikachu Walking Scene -->
         <div class="hidden lg:col-span-7 lg:block">
           <div
@@ -588,8 +599,8 @@ async function handleResetConfirm() {
           </div>
         </div>
 
-        <!-- RIGHT COLUMN: Enlarged, Comfortable Minimalist Login Workbench -->
-        <div class="mx-auto w-full max-w-lg lg:col-span-5 lg:mx-0">
+        <!-- RIGHT COLUMN: Elevated Minimalist Login / Register Workbench -->
+        <div class="mx-auto w-full max-w-lg lg:col-span-5 lg:mx-0 lg:px-3">
           <!-- Mobile Pikachu Day-Night Preview Banner -->
           <div class="pika-world relative mb-6 flex h-44 items-center justify-center overflow-hidden rounded-2xl border border-white/15 shadow-md lg:hidden">
             <div class="sky-layer sky-day pointer-events-none absolute inset-0" />
@@ -600,7 +611,47 @@ async function handleResetConfirm() {
             <img src="/login-mascot.gif?v=stroll" alt="皮卡丘散步动画" class="relative z-10 h-32 w-32 object-contain" />
           </div>
 
-          <div class="mb-8">
+          <!-- Quick Segmented Login / Register Switcher Pill -->
+          <div
+            v-if="props.bootstrap.initialized && props.bootstrap.allow_registration && (activeTab === 'login' || activeTab === 'register')"
+            class="mb-6 inline-flex rounded-full border p-1 text-xs font-bold"
+            :class="
+              isDark
+                ? 'border-white/[0.1] bg-white/[0.04]'
+                : 'border-slate-200 bg-slate-100/85'
+            "
+          >
+            <button
+              type="button"
+              @click="switchTab('login')"
+              class="rounded-full px-4 py-1.5 transition"
+              :class="
+                activeTab === 'login'
+                  ? isDark
+                    ? 'bg-indigo-500 text-white shadow-xs'
+                    : 'bg-white text-slate-900 shadow-xs'
+                  : 'opacity-65 hover:opacity-100'
+              "
+            >
+              账号登录
+            </button>
+            <button
+              type="button"
+              @click="switchTab('register')"
+              class="rounded-full px-4 py-1.5 transition"
+              :class="
+                activeTab === 'register'
+                  ? isDark
+                    ? 'bg-indigo-500 text-white shadow-xs'
+                    : 'bg-white text-slate-900 shadow-xs'
+                  : 'opacity-65 hover:opacity-100'
+              "
+            >
+              注册新账号
+            </button>
+          </div>
+
+          <div class="mb-6">
             <h1
               class="text-3xl font-extrabold tracking-tight sm:text-[36px]"
               :class="isDark ? 'text-white' : 'text-slate-900'"
